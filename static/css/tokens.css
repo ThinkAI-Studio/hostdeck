@@ -9,66 +9,71 @@
 
 :root,
 .theme-dark {
-  /* Kage ink/bone/vermilion palette for HostDeck.
-     Base: deep ink (#05070a) + chassis (#0a0f14) + bone (#dfe7e0) + vermilion (#e5432c) accent.
+  /* ThinkAI Studio Obsidian / Venice Blue palette for HostDeck (synced with thinkai.id.vn).
+     Base: obsidian void (#010103) + sheet (#050609) + card (#090b10) + Venice Blue (#2985b8 / #38bdf8).
      WCAG 2.1 AA ratios verified. */
 
-  /* Background surfaces — Stepped depth */
-  --bg-deep: #05070a;        /* ink — void behind panels */
-  --bg-base: #0a0f14;        /* ink-2 surface — main canvas */
-  --bg-surface: #0e1418;     /* elevated chassis / panels */
-  --bg-card: #12191f;        /* widget cards & telemetry cells */
-  --bg-card-hover: #18222a;  /* card hover */
-  --bg-overlay: #0e1418;     /* solid modal & dialog overlay surface */
-  --bg-recess: #070b0e;      /* inset inputs, code blocks */
-  --surface-muted: #0d151a;
-  --surface-selected: rgba(229, 67, 44, 0.08);
+  /* Background surfaces — Stepped Obsidian depth */
+  --bg-deep: #050609;
+  --bg-base: #010103;
+  --bg-surface: #07090d;
+  --bg-card: #090b10;
+  --bg-card-hover: #10141d;
+  --bg-overlay: #090b10;
+  --bg-recess: #030406;
+  --surface-muted: #10141d;
+  --surface-selected: rgba(41, 133, 184, 0.14);
 
-  /* Hairline semi-transparent borders */
-  --border: rgba(223, 231, 224, 0.09);
-  --border-subtle: rgba(223, 231, 224, 0.05);
-  --border-hover: rgba(223, 231, 224, 0.18);
-  --border-strong: rgba(223, 231, 224, 0.28);
+  /* Hairline alpha borders */
+  --border: rgba(255, 255, 255, 0.085);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --border-hover: rgba(56, 189, 248, 0.38);
+  --border-strong: rgba(255, 255, 255, 0.22);
 
   /* Text typography */
-  --text-primary: #dfe7e0;   /* bone — 15.25:1 */
-  --text-secondary: #aab4ad; /* bone-dim — 9.02:1 */
-  --text-dim: #78837c;       /* muted — 4.89:1 */
+  --text-primary: #ededed;
+  --text-secondary: rgba(237, 237, 237, 0.74);
+  --text-dim: rgba(237, 237, 237, 0.56);
   --text-inverse: #05070a;
-  --text-danger: #f2a1a1;    /* 9.52:1 */
-  --text-warning: #f0b37e;   /* 10.50:1 */
+  --text-danger: #fecaca;
+  --text-warning: #fde68a;
 
-  /* Accent: vermilion (#e5432c) — CTA buttons, important actions, alert status */
-  --accent: #e5432c;        /* vermilion — 4.74:1 on bg-base */
-  --accent-hover: #ff5a3c;  /* ember — 6.21:1 */
-  --accent-muted: rgba(229, 67, 44, 0.35);
-  --accent-soft: rgba(229, 67, 44, 0.08);
+  /* Accent: ThinkAI Venice Blue / Sky (#2985b8 / #38bdf8) */
+  --accent: #38bdf8;
+  --accent-solid: #2985b8;
+  --accent-hover: #7dd3fc;
+  --accent-muted: rgba(41, 133, 184, 0.45);
+  --accent-soft: rgba(41, 133, 184, 0.14);
 
   /* Semantic status colors */
-  --green: #4dbb6d;         /* up — 7.92:1 */
-  --green-soft: rgba(77, 187, 109, 0.12);
-  --yellow: #d7ad45;        /* warning/gold — 9.12:1 */
-  --yellow-soft: rgba(215, 173, 69, 0.12);
-  --gold: #c9a24a;          /* Kage gold — measurement, signal, progress */
-  --gold-soft: rgba(201, 162, 74, 0.12);
-  --orange: #ff5a3c;        /* caution — ember */
-  --red: #e5432c;           /* danger — vermilion */
-  --red-soft: rgba(229, 67, 44, 0.12);
-  --info: #6a9ec2;          /* 6.67:1 — DEPRECATED: use --gold for signals, --green for success */
+  --green: #4ade80;
+  --green-soft: rgba(74, 222, 128, 0.12);
+  --yellow: #f59e0b;
+  --yellow-soft: rgba(245, 158, 11, 0.14);
+  --gold: #38bdf8;
+  --gold-soft: rgba(56, 189, 248, 0.12);
+  --orange: #fb923c;
+  --red: #f87171;
+  --red-soft: rgba(248, 113, 113, 0.14);
+  --info: #38bdf8;
 
-  /* Luminous Glows */
-  --glow-accent: 0 0 16px rgba(229, 67, 44, 0.18);
-  --glow-emerald: 0 0 12px rgba(77, 187, 109, 0.2);
-  --glow-amber: 0 0 12px rgba(215, 173, 69, 0.2);
-  --glow-gold: 0 0 12px rgba(201, 162, 74, 0.2);
+  /* Specular rim & micro LED glow */
+  --inset-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+  --inset-bevel: inset 0 -1px 0 0 rgba(0, 0, 0, 0.65);
+  --focus-ring: rgba(255, 255, 255, 0.85);
+  --led-glow: drop-shadow(0 0 6px rgba(74, 222, 128, 0.45));
+  --glow-accent: 0 0 14px rgba(56, 189, 248, 0.18);
+  --glow-emerald: 0 0 8px rgba(74, 222, 128, 0.38);
+  --glow-amber: 0 0 10px rgba(245, 158, 11, 0.22);
+  --glow-gold: 0 0 12px rgba(56, 189, 248, 0.22);
 
   /* UI elements */
-  --gray: #3a4540;
-  --track: #141c22;
-  --skeleton: #0f161c;
-  --skeleton-shine: #18222a;
-  --shadow: #000000;
-  --scroll-thumb: #283640;
+  --gray: #64748b;
+  --track: rgba(255, 255, 255, 0.08);
+  --skeleton: #0f131b;
+  --skeleton-shine: #171d29;
+  --shadow: #010103;
+  --scroll-thumb: rgba(255, 255, 255, 0.18);
   --scroll-track: transparent;
 
   /* Typography */
@@ -79,115 +84,108 @@
   --space-sm: 8px;
   --space-md: 16px;
 
-  /* Radius */
-  --radius-sm: 6px;
-  --radius-md: 8px;
+  /* Radius — ThinkAI 8/12px precision geometry */
+  --radius-sm: 8px;
+  --radius-md: 12px;
   --radius-lg: 12px;
 
-  /* Timing */
-  --ease: cubic-bezier(0.2, 0, 0, 1);
+  /* Timing — ThinkAI luxury easing */
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --duration: 160ms;
 
   /* Terminal */
   --terminal-height: 220px;
-  --terminal-background: #05070a;
-  --terminal-foreground: #dfe7e0;
-  --terminal-cursor: #e5432c;
-  --terminal-selection: rgba(229, 67, 44, 0.2);
-  --terminal-black: #05070a;
-  --terminal-white: #dfe7e0;
-  --terminal-bright-black: #5c6a68;
-  --terminal-blue: #6a9ec2;
-  --terminal-magenta: #b08ab8;
+  --terminal-background: #030406;
+  --terminal-foreground: #e2e8f0;
+  --terminal-cursor: #38bdf8;
+  --terminal-selection: rgba(41, 133, 184, 0.28);
+  --terminal-black: #030406;
+  --terminal-white: #e2e8f0;
+  --terminal-bright-black: #64748b;
+  --terminal-blue: #38bdf8;
+  --terminal-magenta: #a78bfa;
 }
 
 .theme-light {
-  /* Light Kage palette — same design language as dark mode.
-     Base: warm paper (#faf8f3) + ink (#05070a) + vermilion (#e5432c) + gold (#c9a24a).
-     WCAG 2.1 AA ratios verified. */
+  /* ThinkAI Studio Archival Paper Blueprint Light Mode (synced with thinkai.id.vn). */
+  --bg-deep: #eceff4;
+  --bg-base: #f4f5f7;
+  --bg-surface: #ffffff;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f8fafc;
+  --bg-overlay: #ffffff;
+  --bg-recess: #eceff4;
+  --surface-muted: #f8fafc;
+  --surface-selected: rgba(29, 111, 163, 0.1);
+  --surface-selected-hover: rgba(29, 111, 163, 0.14);
 
-  /* Background surfaces — Stepped depth */
-  --bg-deep: #f0ede8;         /* paper-1 — void behind panels */
-  --bg-base: #faf8f3;         /* paper — main canvas */
-  --bg-surface: #f5f2ec;      /* elevated chassis / panels */
-  --bg-card: #fffdf8;         /* widget cards & telemetry cells */
-  --bg-card-hover: #f0ebe3;   /* card hover */
-  --bg-overlay: #ffffff;      /* solid crisp white modal & dialog surface */
-  --bg-recess: #e8e4dc;       /* inset inputs, code blocks */
-  --surface-muted: #efeae2;
-  --surface-selected: rgba(229, 67, 44, 0.08);
-  --surface-selected-hover: rgba(229, 67, 44, 0.12);
+  --border: rgba(15, 23, 42, 0.11);
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-hover: rgba(29, 111, 163, 0.35);
+  --border-strong: rgba(15, 23, 42, 0.24);
 
-  /* Hairline semi-transparent borders */
-  --border: rgba(5, 7, 10, 0.12);
-  --border-subtle: rgba(5, 7, 10, 0.06);
-  --border-hover: rgba(5, 7, 10, 0.18);
-  --border-strong: rgba(5, 7, 10, 0.28);
+  --text-primary: #0b0e14;
+  --text-secondary: #475569;
+  --text-dim: #64748b;
+  --text-inverse: #ffffff;
+  --text-danger: #b91c1c;
+  --text-warning: #a16207;
 
-  /* Text typography */
-  --text-primary: #05070a;    /* ink — 18.5:1 */
-  --text-secondary: #2a2f2a;  /* ink-dim — 11.2:1 */
-  --text-dim: #5a5f5a;        /* muted — 6.2:1 */
-  --text-inverse: #faf8f3;
-  --text-danger: #e5432c;     /* vermilion — 5.8:1 */
-  --text-warning: #c9a24a;    /* gold — 6.1:1 */
+  --accent: #1d6fa3;
+  --accent-solid: #1d6fa3;
+  --accent-hover: #155985;
+  --accent-muted: rgba(29, 111, 163, 0.24);
+  --accent-soft: rgba(29, 111, 163, 0.08);
 
-  /* Accent: vermilion — CTA buttons, important actions, alert status */
-  --accent: #e5432c;          /* vermilion — 5.8:1 on paper */
-  --accent-hover: #cc3a26;    /* vermilion-dark — 6.8:1 */
-  --accent-muted: rgba(229, 67, 44, 0.18);
-  --accent-soft: rgba(229, 67, 44, 0.06);
+  --green: #15803d;
+  --green-soft: rgba(21, 128, 61, 0.09);
+  --yellow: #a16207;
+  --yellow-soft: rgba(161, 98, 7, 0.1);
+  --gold: #1d6fa3;
+  --gold-soft: rgba(29, 111, 163, 0.08);
+  --orange: #c2410c;
+  --red: #dc2626;
+  --red-soft: rgba(220, 38, 38, 0.08);
+  --info: #1d6fa3;
 
-  /* Semantic status colors */
-  --green: #2d7a3a;           /* up — 6.4:1 */
-  --green-soft: rgba(45, 122, 58, 0.08);
-  --gold: #b8862d;            /* Kage gold — measurement, signal, progress — 5.9:1 */
-  --gold-soft: rgba(184, 134, 45, 0.08);
-  --orange: #d45a2a;          /* caution — 5.5:1 */
-  --red: #e5432c;             /* danger — vermilion — 5.8:1 */
-  --red-soft: rgba(229, 67, 44, 0.08);
-  --info: #2d7a3a;            /* deprecated: use --gold for signals, --green for success */
+  --inset-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.8);
+  --inset-bevel: inset 0 -1px 0 0 rgba(15, 23, 42, 0.04);
+  --focus-ring: #0b0e14;
+  --led-glow: none;
+  --glow-accent: 0 0 12px rgba(29, 111, 163, 0.12);
+  --glow-emerald: 0 0 10px rgba(21, 128, 61, 0.14);
+  --glow-amber: 0 0 10px rgba(161, 98, 7, 0.14);
+  --glow-gold: 0 0 10px rgba(29, 111, 163, 0.14);
 
-  /* Luminous Glows (kept for tokens, not consumed) */
-  --glow-accent: 0 0 16px rgba(229, 67, 44, 0.15);
-  --glow-emerald: 0 0 12px rgba(45, 122, 58, 0.15);
-  --glow-gold: 0 0 12px rgba(184, 134, 45, 0.15);
-
-  /* UI elements */
-  --gray: #8a8f8a;
-  --track: #e8e4dc;
-  --skeleton: #efeae2;
-  --skeleton-shine: #f5f2ec;
-  --shadow: rgba(5, 7, 10, 0.08);
-  --scroll-thumb: #d8d4cc;
+  --gray: #94a3b8;
+  --track: #e2e8f0;
+  --skeleton: #e2e8f0;
+  --skeleton-shine: #f1f5f9;
+  --shadow: rgba(15, 23, 42, 0.08);
+  --scroll-thumb: #cbd5e1;
   --scroll-track: transparent;
 
-  /* Typography */
   --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
 
-  /* Spacing */
   --space-sm: 8px;
   --space-md: 16px;
 
-  /* Radius */
-  --radius-sm: 6px;
-  --radius-md: 8px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
   --radius-lg: 12px;
 
-  /* Timing */
-  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --duration: 160ms;
 
-  /* Terminal */
   --terminal-height: 220px;
-  --terminal-background: #05070a;
-  --terminal-foreground: #dfe7e0;
-  --terminal-cursor: #e5432c;
-  --terminal-selection: rgba(229, 67, 44, 0.2);
-  --terminal-black: #05070a;
-  --terminal-white: #dfe7e0;
-  --terminal-bright-black: #5c6a68;
-  --terminal-blue: #6a9ec2;
-  --terminal-magenta: #b08ab8;
+  --terminal-background: #030406;
+  --terminal-foreground: #e2e8f0;
+  --terminal-cursor: #38bdf8;
+  --terminal-selection: rgba(41, 133, 184, 0.28);
+  --terminal-black: #030406;
+  --terminal-white: #e2e8f0;
+  --terminal-bright-black: #64748b;
+  --terminal-blue: #38bdf8;
+  --terminal-magenta: #a78bfa;
 }

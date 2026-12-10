@@ -292,7 +292,7 @@ function applyTheme(next, { persist = false } = {}) {
   const theme = next === "light" ? "light" : "dark";
   document.documentElement.classList.toggle("theme-light", theme === "light");
   document.documentElement.classList.toggle("theme-dark", theme === "dark");
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#f2f7f7" : "#0d1616");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#f4f5f7" : "#010103");
   const toggle = document.getElementById("theme-toggle");
   if (toggle) {
     const toLight = theme === "dark";

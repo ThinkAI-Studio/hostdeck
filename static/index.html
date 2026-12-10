@@ -3,18 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#0d1616">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#010103">
   <meta name="description" content="Private Tailscale operations console for host metrics, services, containers, and container terminals.">
   <title>HostDeck · Homelab</title>
   <script>
     (() => {
       try {
         const saved = localStorage.getItem("homelab.theme");
-        const media = window.matchMedia?.("(prefers-color-scheme: dark)");
-        const dark = saved === "dark" || (saved !== "light" && (media?.matches ?? true));
+        const dark = saved !== "light";
         document.documentElement.classList.add(dark ? "theme-dark" : "theme-light");
-        document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#0d1616" : "#f2f7f7");
+        document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#010103" : "#f4f5f7");
       } catch { document.documentElement.classList.add("theme-dark"); }
     })();
   </script>

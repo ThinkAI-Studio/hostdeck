@@ -1,4 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="HostDeck">
-  <rect width="512" height="512" rx="86" fill="#101010"/>
-  <path d="M128 384 384 128M234 128h150v150" fill="none" stroke="#d99a3d" stroke-width="48" stroke-linecap="square"/>
+  <rect width="512" height="512" rx="96" fill="#010103"/>
+  <rect x="10" y="10" width="492" height="492" rx="86" fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="10"/>
+  <rect x="144" y="120" width="224" height="44" rx="22" fill="#ededed"/>
+  <rect x="234" y="120" width="44" height="272" rx="22" fill="#ededed"/>
+  <rect x="0" y="0" width="44" height="210" rx="22" fill="#38bdf8" transform="translate(182 235) rotate(38)"/>
+  <rect x="0" y="0" width="44" height="210" rx="22" fill="#38bdf8" transform="translate(330 208) rotate(-38)"/>
 </svg>
