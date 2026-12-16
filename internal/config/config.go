@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bnhminh1010/homelab-dashboard/internal/logs"
 )
 
 type Config struct {
@@ -22,19 +25,33 @@ type Config struct {
 	HostShellEnabled       bool
 	HostShellUsers         []string
 	HostAgentSocket        string
+	SmartAgentSocket       string
 	ProbeAllowCIDRs        []netip.Prefix
 	MetricsInterval        time.Duration
 	ProbeInterval          time.Duration
 	ProbeTimeout           time.Duration
 	ProbeConcurrency       int
 	NetworkInterface       string
+	HomelabMountPoints     []string
 	TailscaleSOCKS5Address string
 	TrustTailscaleHeaders  bool
+	TrustedProxies         []string
 	HistoryQuotaBytes      int64
 	NTFYURL                string
 	NTFYTopic              string
 	NTFYTokenFile          string
+	WebhookURL             string
+	WebhookSecretFile      string
+	TelegramBotTokenFile   string
+	TelegramChatID         string
+	DiscordWebhookURL      string
 	BackupStatusFile       string
+	LogsBackend            string
+	LokiURL                string
+	ProxmoxURL             string
+	ProxmoxToken           string
+	ProxmoxPollInterval    time.Duration
+	ProxmoxInsecureSkipVerify bool
 }
 
 func Load() (Config, error) {
@@ -52,18 +69,31 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		AdminUsers:             splitList(getenv("ADMIN_USERS")),
 		HostShellUsers:         splitList(getenv("HOST_SHELL_USERS")),
 		HostAgentSocket:        valueOr(getenv("HOST_AGENT_SOCKET"), "/run/host-agent/agent.sock"),
+		SmartAgentSocket:       valueOr(getenv("SMART_AGENT_SOCKET"), ""),
 		MetricsInterval:        2 * time.Second,
 		ProbeInterval:          15 * time.Second,
 		ProbeTimeout:           3 * time.Second,
 		ProbeConcurrency:       4,
 		NetworkInterface:       strings.TrimSpace(getenv("NETWORK_INTERFACE")),
+		HomelabMountPoints:     splitList(getenv("HOMELAB_MOUNT_POINTS")),
 		TailscaleSOCKS5Address: strings.TrimSpace(getenv("TAILSCALE_SOCKS5_ADDR")),
 		TrustTailscaleHeaders:  true,
 		HistoryQuotaBytes:      2 << 30,
 		NTFYURL:                strings.TrimSpace(getenv("NTFY_URL")),
 		NTFYTopic:              strings.TrimSpace(getenv("NTFY_TOPIC")),
 		NTFYTokenFile:          strings.TrimSpace(getenv("NTFY_TOKEN_FILE")),
+		WebhookURL:             strings.TrimSpace(getenv("WEBHOOK_URL")),
+		WebhookSecretFile:      strings.TrimSpace(getenv("WEBHOOK_SECRET_FILE")),
+		TelegramBotTokenFile:   strings.TrimSpace(getenv("TELEGRAM_BOT_TOKEN_FILE")),
+		TelegramChatID:         strings.TrimSpace(getenv("TELEGRAM_CHAT_ID")),
+		DiscordWebhookURL:      strings.TrimSpace(getenv("DISCORD_WEBHOOK_URL")),
 		BackupStatusFile:       strings.TrimSpace(getenv("BACKUP_STATUS_FILE")),
+		LogsBackend:            strings.ToLower(strings.TrimSpace(valueOr(getenv("LOGS_BACKEND"), logs.BackendDisabled))),
+		LokiURL:                strings.TrimSpace(getenv("LOKI_URL")),
+		ProxmoxURL:             strings.TrimSpace(getenv("PROXMOX_URL")),
+		ProxmoxToken:           strings.TrimSpace(getenv("PROXMOX_TOKEN")),
+		ProxmoxPollInterval:    30 * time.Second,
+		ProxmoxInsecureSkipVerify: true,
 	}
 
 	var err error
@@ -88,6 +118,16 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("TRUST_TAILSCALE_HEADERS: %w", err)
 		}
 	}
+	if value := strings.TrimSpace(getenv("TRUST_PROXY_HEADERS")); value != "" {
+		trust, parseErr := strconv.ParseBool(value)
+		if parseErr != nil {
+			return Config{}, fmt.Errorf("TRUST_PROXY_HEADERS: %w", parseErr)
+		}
+		cfg.TrustTailscaleHeaders = trust
+	}
+	if value := strings.TrimSpace(getenv("TRUSTED_PROXIES")); value != "" {
+		cfg.TrustedProxies = splitList(value)
+	}
 	if value := strings.TrimSpace(getenv("HOST_SHELL_ENABLED")); value != "" {
 		cfg.HostShellEnabled, err = strconv.ParseBool(value)
 		if err != nil {
@@ -98,6 +138,17 @@ func LoadFrom(getenv func(string) string) (Config, error) {
 		cfg.HistoryQuotaBytes, err = strconv.ParseInt(value, 10, 64)
 		if err != nil || cfg.HistoryQuotaBytes < 64<<20 || cfg.HistoryQuotaBytes > 16<<30 {
 			return Config{}, fmt.Errorf("HISTORY_QUOTA_BYTES must be between 67108864 and 17179869184")
+		}
+	}
+	if cfg.ProxmoxURL != "" {
+		if cfg.ProxmoxPollInterval, err = duration(getenv("PROXMOX_POLL_INTERVAL"), cfg.ProxmoxPollInterval); err != nil {
+			return Config{}, fmt.Errorf("PROXMOX_POLL_INTERVAL: %w", err)
+		}
+		if value := strings.TrimSpace(getenv("PROXMOX_INSECURE_SKIP_VERIFY")); value != "" {
+			cfg.ProxmoxInsecureSkipVerify, err = strconv.ParseBool(value)
+			if err != nil {
+				return Config{}, fmt.Errorf("PROXMOX_INSECURE_SKIP_VERIFY: %w", err)
+			}
 		}
 	}
 
@@ -127,14 +178,61 @@ func (c Config) Validate() error {
 	if c.NTFYTokenFile != "" && !filepath.IsAbs(c.NTFYTokenFile) {
 		return fmt.Errorf("NTFY_TOKEN_FILE must be an absolute path")
 	}
+	if c.WebhookSecretFile != "" && !filepath.IsAbs(c.WebhookSecretFile) {
+		return fmt.Errorf("WEBHOOK_SECRET_FILE must be an absolute path")
+	}
+	if c.TelegramBotTokenFile != "" && !filepath.IsAbs(c.TelegramBotTokenFile) {
+		return fmt.Errorf("TELEGRAM_BOT_TOKEN_FILE must be an absolute path")
+	}
 	if c.BackupStatusFile != "" && !filepath.IsAbs(c.BackupStatusFile) {
 		return fmt.Errorf("BACKUP_STATUS_FILE must be an absolute path")
+	}
+	for _, mount := range c.HomelabMountPoints {
+		if !filepath.IsAbs(mount) {
+			return fmt.Errorf("HOMELAB_MOUNT_POINTS entries must be absolute paths, got %q", mount)
+		}
+	}
+	if c.LogsBackend != logs.BackendDisabled && c.LogsBackend != logs.BackendLoki {
+		return fmt.Errorf("LOGS_BACKEND must be disabled or loki")
+	}
+	if c.LogsBackend == logs.BackendLoki {
+		endpoint, err := url.Parse(c.LokiURL)
+		if err != nil || endpoint.Scheme == "" || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			return fmt.Errorf("LOKI_URL must be an absolute HTTP or HTTPS URL when LOGS_BACKEND is loki")
+		}
+	}
+	if c.ProxmoxURL != "" {
+		endpoint, err := url.Parse(c.ProxmoxURL)
+		if err != nil || endpoint.Scheme == "" || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") {
+			return fmt.Errorf("PROXMOX_URL must be an absolute HTTP or HTTPS URL")
+		}
+		if c.ProxmoxToken == "" {
+			return fmt.Errorf("PROXMOX_TOKEN is required when PROXMOX_URL is set")
+		}
 	}
 	if (c.NTFYURL == "") != (c.NTFYTopic == "") {
 		return fmt.Errorf("NTFY_URL and NTFY_TOPIC must be configured together")
 	}
 	if c.NTFYTopic != "" && !validNTFYTopic(c.NTFYTopic) {
 		return fmt.Errorf("NTFY_TOPIC is invalid")
+	}
+	if (c.WebhookURL == "") != (c.WebhookSecretFile == "") {
+		return fmt.Errorf("WEBHOOK_URL and WEBHOOK_SECRET_FILE must be configured together")
+	}
+	if c.WebhookURL != "" {
+		endpoint, err := url.Parse(c.WebhookURL)
+		if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" {
+			return fmt.Errorf("WEBHOOK_URL must be an absolute HTTP or HTTPS URL without credentials, query, or fragment")
+		}
+	}
+	if (c.TelegramBotTokenFile == "") != (c.TelegramChatID == "") {
+		return fmt.Errorf("TELEGRAM_BOT_TOKEN_FILE and TELEGRAM_CHAT_ID must be configured together")
+	}
+	if c.DiscordWebhookURL != "" {
+		endpoint, err := url.Parse(c.DiscordWebhookURL)
+		if err != nil || endpoint.Host == "" || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.User != nil {
+			return fmt.Errorf("DISCORD_WEBHOOK_URL must be an absolute HTTP or HTTPS URL without credentials")
+		}
 	}
 	if c.HistoryQuotaBytes < 64<<20 || c.HistoryQuotaBytes > 16<<30 {
 		return fmt.Errorf("HISTORY_QUOTA_BYTES must be between 67108864 and 17179869184")

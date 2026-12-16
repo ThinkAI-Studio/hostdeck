@@ -12,6 +12,8 @@ bin/
 .hermes/
 assets/
 secrets/
+docs/screenshots/
+site/app
 # Only operational docs under Docs/ are version-controlled.
 Docs/*
 !Docs/operations/

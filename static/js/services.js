@@ -1,4 +1,4 @@
-import { displayEndpoint, safeHttpUrl, timeAgo } from "./format.js";
+import { copyText, displayEndpoint, safeHttpUrl, showCopied, timeAgo } from "./format.js";
 
 const UP_STATES = new Set(["up", "running", "healthy"]);
 const DOWN_STATES = new Set(["down", "error", "unhealthy", "crashed"]);
@@ -12,11 +12,14 @@ function normalizedService(service = {}, index = 0) {
     key: id || displayUrl || `${name}-${index}`,
     originalIndex: index,
     name,
+    category: String(service.category || "Uncategorized").trim() || "Uncategorized",
+    tags: [...new Set((Array.isArray(service.tags) ? service.tags : String(service.tags || "").split(",")).map((tag) => String(tag).trim()).filter(Boolean))].slice(0, 8),
     displayUrl,
     probeUrl: String(service.probeUrl || service.probeURL || ""),
     status: String(service.status || service.health?.status || "unknown").toLowerCase(),
     lastCheckedAt: service.lastCheckedAt || service.lastCheck || null,
     latencyMs: Number(service.latencyMs ?? service.latency ?? NaN),
+    tlsCert: service.tlsCert || null,
   };
 }
 
@@ -51,10 +54,47 @@ function statePriority(status) {
   return 3;
 }
 
+function safeProbeUrl(value) {
+  const httpUrl = safeHttpUrl(value);
+  if (httpUrl) return httpUrl;
+  try {
+    const url = new URL(String(value));
+    if (url.protocol === "tcp:") {
+      const port = Number(url.port);
+      if (!url.hostname || !url.port || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+      if (url.username || url.password || url.pathname !== "" || url.search || url.hash) return null;
+      return url;
+    }
+    if (url.protocol === "udp:") {
+      const port = Number(url.port);
+      if (!url.hostname || !url.port || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+      if (url.username || url.password || url.pathname !== "" || url.search || url.hash) return null;
+      return url;
+    }
+    if (url.protocol === "dns:") {
+      if (!url.hostname) return null;
+      if (url.username || url.password || url.hash) return null;
+      if (url.port) {
+        const port = Number(url.port);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+      }
+      return url;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function createServicesController({ api, toast, onChanged }) {
   const grid = document.getElementById("services-grid");
   const empty = document.getElementById("services-empty");
   const count = document.getElementById("services-count");
+  const filterCount = document.getElementById("services-filter-count");
+  const filterInput = document.getElementById("services-filter-input");
+  const filterButtons = [...document.querySelectorAll("[data-service-filter]")];
+  const filterBar = document.getElementById("services-filter-bar");
+  const filterToggle = document.getElementById("services-filter-toggle");
   const focusAdd = document.getElementById("focus-add-service");
   const menu = document.getElementById("context-menu");
   const serviceDialog = document.getElementById("service-dialog");
@@ -72,6 +112,8 @@ export function createServicesController({ api, toast, onChanged }) {
   let initialized = false;
   let menuTrigger = null;
   let dialogInvoker = null;
+  let filter = "all";
+  let filterText = "";
 
   function validate(payload) {
     let displayValue = payload.displayUrl.trim();
@@ -81,12 +123,22 @@ export function createServicesController({ api, toast, onChanged }) {
       displayValue = `http://${window.location.hostname}:${port}`;
     }
     const displayUrl = safeHttpUrl(displayValue);
-    const probeUrl = payload.probeUrl ? safeHttpUrl(payload.probeUrl) : null;
+    const probeType = ["none", "http", "tcp", "udp", "dns"].includes(payload.probeType) ? payload.probeType : "none";
+    const rawProbeUrl = probeType === "none" ? "" : payload.probeUrl.trim();
+    const probeUrl = rawProbeUrl ? safeProbeUrl(rawProbeUrl) : null;
     if (!payload.name.trim()) throw new Error("Service name is required.");
+    const category = payload.category.trim() || "Uncategorized";
+    if (category.length > 40) throw new Error("Category must be 40 characters or fewer.");
     if (!displayUrl) throw new Error("Display URL must be an absolute HTTP or HTTPS URL without credentials.");
-    if (payload.probeUrl && !probeUrl) throw new Error("Probe URL must be an absolute HTTP or HTTPS URL without credentials.");
+    if (rawProbeUrl && !probeUrl) throw new Error("Probe endpoint must be HTTP/HTTPS, tcp://host:port, udp://host:port, or dns://host/domain without credentials.");
+    if (probeType === "http" && probeUrl && !["http:", "https:"].includes(probeUrl.protocol)) throw new Error("HTTP probe type requires an HTTP or HTTPS URL.");
+    if (probeType === "tcp" && probeUrl?.protocol !== "tcp:") throw new Error("TCP probe type requires tcp://host:port.");
+    if (probeType === "udp" && probeUrl?.protocol !== "udp:") throw new Error("UDP probe type requires udp://host:port.");
+    if (probeType === "dns" && probeUrl?.protocol !== "dns:") throw new Error("DNS probe type requires dns://server/domain.");
     return {
       name: payload.name.trim(),
+      category,
+      tags: [...new Set(payload.tags.split(",").map((tag) => tag.trim()).filter(Boolean))].slice(0, 8),
       displayUrl: displayUrl.toString(),
       probeUrl: probeUrl?.toString() || "",
     };
@@ -97,7 +149,10 @@ export function createServicesController({ api, toast, onChanged }) {
     return validate({
       name: String(data.get("name") || ""),
       displayUrl: String(data.get("displayUrl") || ""),
+      probeType: String(data.get("probeType") || "none"),
       probeUrl: String(data.get("probeUrl") || ""),
+      category: String(data.get("category") || ""),
+      tags: String(data.get("tags") || ""),
     });
   }
 
@@ -115,7 +170,11 @@ export function createServicesController({ api, toast, onChanged }) {
     const name = document.createElement("span");
     name.className = "service-name";
     link.append(name);
-    heading.append(link);
+
+    const tlsBadge = document.createElement("span");
+    tlsBadge.className = "service-tls-badge mono";
+    tlsBadge.hidden = true;
+    heading.append(link, tlsBadge);
 
     const endpoint = document.createElement("span");
     endpoint.className = "service-endpoint mono";
@@ -150,7 +209,7 @@ export function createServicesController({ api, toast, onChanged }) {
     checked.dataset.label = "Checked";
 
     article.append(heading, endpoint, status, latency, checked, trigger);
-    article.refs = { link, name, endpoint, trigger, status, statusText, latency, checked };
+    article.refs = { link, name, tlsBadge, endpoint, trigger, status, statusText, latency, checked };
     article.addEventListener("contextmenu", (event) => {
       if (!admin) return;
       event.preventDefault();
@@ -162,7 +221,7 @@ export function createServicesController({ api, toast, onChanged }) {
   function updateCard(article, service) {
     article.service = service;
     article.dataset.serviceId = service.id;
-    const { link, name, endpoint, trigger, status, statusText, latency, checked } = article.refs;
+    const { link, name, tlsBadge, endpoint, trigger, status, statusText, latency, checked } = article.refs;
     name.textContent = service.name;
     name.title = service.name;
     endpoint.textContent = displayEndpoint(service.displayUrl);
@@ -188,12 +247,84 @@ export function createServicesController({ api, toast, onChanged }) {
     checked.textContent = service.lastCheckedAt ? timeAgo(service.lastCheckedAt) : "";
     if (service.lastCheckedAt) checked.setAttribute("aria-label", `Last checked ${timeAgo(service.lastCheckedAt)}`);
     else checked.removeAttribute("aria-label");
+
+    if (service.tlsCert) {
+      const cert = service.tlsCert;
+      tlsBadge.hidden = false;
+      const statusLevel = cert.status || "ok";
+      tlsBadge.dataset.tlsStatus = statusLevel;
+      if (cert.status === "error" || cert.error) {
+        tlsBadge.textContent = "TLS ERR";
+        tlsBadge.title = cert.error || "TLS certificate error";
+      } else if (typeof cert.daysLeft === "number") {
+        if (cert.daysLeft < 0) {
+          tlsBadge.textContent = "TLS EXP";
+          tlsBadge.title = `Expired on ${cert.notAfter ? new Date(cert.notAfter).toLocaleDateString() : 'unknown'}`;
+        } else {
+          tlsBadge.textContent = `TLS ${cert.daysLeft}d`;
+          tlsBadge.title = `Expires: ${cert.notAfter ? new Date(cert.notAfter).toLocaleDateString() : 'unknown'}${cert.issuer ? ` (${cert.issuer})` : ''}`;
+        }
+      } else {
+        tlsBadge.textContent = "TLS OK";
+        tlsBadge.title = cert.issuer ? `Issuer: ${cert.issuer}` : "TLS active";
+      }
+    } else {
+      tlsBadge.hidden = true;
+      tlsBadge.textContent = "";
+    }
   }
 
   function summary() {
     const up = services.filter((service) => UP_STATES.has(service.status)).length;
-    const down = services.filter((service) => DOWN_STATES.has(service.status) || ["degraded", "warning"].includes(service.status)).length;
-    return { total: services.length, up, down, unknown: Math.max(0, services.length - up - down) };
+    const down = services.filter((service) => DOWN_STATES.has(service.status) || ["degraded", "warning"].includes(service.status));
+    const total = services.length;
+    return { total, up, down: down.length, unknown: Math.max(0, total - up - down.length) };
+  }
+
+  function matchesFilter(service) {
+    const haystack = [service.name, service.displayUrl, service.probeUrl, service.status].join(" ").toLowerCase();
+    if (filterText && !haystack.includes(filterText)) return false;
+    if (filter === "up") return UP_STATES.has(service.status);
+    if (filter === "attention") {
+      const isProblem = DOWN_STATES.has(service.status) || ["degraded", "warning"].includes(service.status);
+      const isTlsProblem = Boolean(service.tlsCert && (service.tlsCert.status === "critical" || service.tlsCert.status === "warning" || service.tlsCert.status === "error" || (typeof service.tlsCert.daysLeft === "number" && service.tlsCert.daysLeft <= 30)));
+      return isProblem || isTlsProblem;
+    }
+    if (filter === "unknown") return !UP_STATES.has(service.status) && !DOWN_STATES.has(service.status) && !["degraded", "warning"].includes(service.status);
+    return true;
+  }
+
+  function applyFilter() {
+    let visible = 0;
+    for (const service of services) {
+      const card = cards.get(service.key);
+      if (!card) continue;
+      const matches = matchesFilter(service);
+      card.hidden = !matches;
+      if (matches) visible += 1;
+    }
+    filterCount.textContent = `${visible} / ${services.length} SHOWN`;
+    const activeFilters = Number(filter !== "all") + Number(Boolean(filterText));
+    if (filterToggle) filterToggle.textContent = activeFilters ? `FILTERS · ${activeFilters}` : "FILTERS";
+    grid.hidden = services.length === 0;
+    empty.hidden = services.length !== 0 && visible !== 0;
+    if (services.length > 0 && visible === 0) {
+      empty.querySelector("strong").textContent = "No services match this filter";
+      empty.querySelector("span").textContent = "Choose All to restore the complete endpoint inventory.";
+    } else {
+      empty.querySelector("strong").textContent = "No services configured";
+      empty.querySelector("span").textContent = "Use Add Service to register your first endpoint.";
+    }
+  }
+
+  function setFilter(next) {
+    filter = ["all", "attention", "up", "unknown"].includes(next) ? next : "all";
+    for (const button of filterButtons) {
+      const active = button.dataset.serviceFilter === filter;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    applyFilter();
   }
 
   function render(nextServices) {
@@ -221,8 +352,7 @@ export function createServicesController({ api, toast, onChanged }) {
       updateCard(card, service);
       grid.append(card);
     }
-    grid.hidden = services.length === 0;
-    empty.hidden = services.length !== 0;
+    applyFilter();
     if (focused?.isConnected && document.activeElement !== focused) focused.focus({ preventScroll: true });
     return summary();
   }
@@ -241,12 +371,12 @@ export function createServicesController({ api, toast, onChanged }) {
     const copy = menuButton("Copy URL");
     copy.addEventListener("click", async () => {
       const invoker = menuTrigger;
-      closeMenu(false);
       try {
-        await navigator.clipboard.writeText(service.displayUrl);
-        toast("Service URL copied.");
-        invoker?.focus();
+        await copyText(service.displayUrl);
+        showCopied(copy, "COPY URL");
+        copy.focus();
       } catch {
+        closeMenu(false);
         toast("Clipboard access is unavailable in this browser.", "error");
         invoker?.focus();
       }
@@ -284,6 +414,8 @@ export function createServicesController({ api, toast, onChanged }) {
   function openCreate(invoker) {
     serviceForm.reset();
     serviceForm.elements.id.value = "";
+    serviceForm.elements.probeType.value = "none";
+    serviceForm.elements.probeUrl.placeholder = "https://service.tailnet.ts.net/health";
     serviceTitle.textContent = "Add service";
     serviceSubmit.textContent = "ADD SERVICE";
     showServiceDialog(invoker);
@@ -292,8 +424,13 @@ export function createServicesController({ api, toast, onChanged }) {
   function openEdit(service, invoker) {
     serviceForm.elements.id.value = service.id;
     serviceForm.elements.name.value = service.name;
+    serviceForm.elements.category.value = service.category;
+    serviceForm.elements.tags.value = service.tags.join(", ");
     serviceForm.elements.displayUrl.value = service.displayUrl;
+    const probeType = service.probeUrl.toLowerCase().startsWith("tcp:") ? "tcp" : service.probeUrl.toLowerCase().startsWith("dns:") ? "dns" : service.probeUrl ? "http" : "none";
+    serviceForm.elements.probeType.value = probeType;
     serviceForm.elements.probeUrl.value = service.probeUrl;
+    serviceForm.elements.probeUrl.placeholder = probeType === "tcp" ? "tcp://redis:6379" : probeType === "dns" ? "dns://100.64.0.10/google.com" : "https://service.tailnet.ts.net/health";
     serviceTitle.textContent = "Edit service";
     serviceSubmit.textContent = "SAVE CHANGES";
     showServiceDialog(invoker);
@@ -372,6 +509,25 @@ export function createServicesController({ api, toast, onChanged }) {
   });
 
   focusAdd.addEventListener("click", () => openCreate(focusAdd));
+  serviceForm.elements.probeType.addEventListener("change", () => {
+    serviceForm.elements.probeUrl.placeholder = serviceForm.elements.probeType.value === "tcp"
+      ? "tcp://redis:6379"
+      : serviceForm.elements.probeType.value === "dns"
+      ? "dns://100.64.0.10/google.com"
+      : "https://service.tailnet.ts.net/health";
+    if (serviceForm.elements.probeType.value === "none") serviceForm.elements.probeUrl.value = "";
+  });
+  filterToggle?.addEventListener("click", () => {
+    const expanded = filterToggle.getAttribute("aria-expanded") !== "true";
+    filterToggle.setAttribute("aria-expanded", String(expanded));
+    if (filterBar) filterBar.dataset.collapsed = String(!expanded);
+    if (expanded) window.requestAnimationFrame(() => filterInput?.focus({ preventScroll: true }));
+  });
+  for (const button of filterButtons) button.addEventListener("click", () => setFilter(button.dataset.serviceFilter));
+  filterInput?.addEventListener("input", () => {
+    filterText = filterInput.value.trim().toLowerCase();
+    applyFilter();
+  });
   document.addEventListener("pointerdown", (event) => {
     if (!menu.hidden && !menu.contains(event.target) && event.target !== menuTrigger) closeMenu(false);
   });
@@ -429,6 +585,23 @@ export function createServicesController({ api, toast, onChanged }) {
       admin = Boolean(value);
       if (initialized) return render(services);
       return summary();
+    },
+    focusFilter() {
+      if (filterToggle && filterBar) {
+        filterToggle.setAttribute("aria-expanded", "true");
+        filterBar.dataset.collapsed = "false";
+      }
+      filterInput?.focus({ preventScroll: true });
+    },
+    applyRoute({ state = "all", query = "" } = {}) {
+      const nextQuery = String(query || "").slice(0, 160);
+      if (filterInput) filterInput.value = nextQuery;
+      filterText = nextQuery.trim().toLowerCase();
+      setFilter(state);
+      if (filterToggle && filterBar && (filter !== "all" || filterText)) {
+        filterToggle.setAttribute("aria-expanded", "true");
+        filterBar.dataset.collapsed = "false";
+      }
     },
   };
 }

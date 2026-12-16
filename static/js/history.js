@@ -61,13 +61,10 @@ function colorToken(name, fallback = "transparent") {
   return globalThis.getComputedStyle?.(document.documentElement).getPropertyValue(name).trim() || fallback;
 }
 
-function createChart(canvas) {
-  if (!canvas || typeof globalThis.Chart !== "function") return null;
-  const colors = {
+function chartColors() {
+  return {
     accent: colorToken("--accent"),
-    accentSoft: colorToken("--accent-soft"),
     green: colorToken("--green"),
-    greenSoft: colorToken("--green-soft"),
     dim: colorToken("--text-dim"),
     secondary: colorToken("--text-secondary"),
     primary: colorToken("--text-primary"),
@@ -75,11 +72,16 @@ function createChart(canvas) {
     grid: colorToken("--border-subtle"),
     tooltipBorder: colorToken("--accent-muted"),
   };
+}
+
+function createChart(canvas) {
+  if (!canvas || typeof globalThis.Chart !== "function") return null;
+  const colors = chartColors();
   return new globalThis.Chart(canvas.getContext("2d"), {
     type: "line",
     data: { labels: [], datasets: [
-      { label: "CPU", data: [], borderColor: colors.accent, backgroundColor: colors.accentSoft, fill: true },
-      { label: "RAM", data: [], borderColor: colors.green, backgroundColor: colors.greenSoft, fill: false },
+      { label: "CPU", data: [], borderColor: colors.accent, fill: false, cubicInterpolationMode: "monotone", spanGaps: true },
+      { label: "RAM", data: [], borderColor: colors.green, fill: false, cubicInterpolationMode: "monotone", spanGaps: true },
     ] },
     options: {
       responsive: true,
@@ -88,14 +90,14 @@ function createChart(canvas) {
       normalized: true,
       interaction: { intersect: false, mode: "index" },
       scales: {
-        x: { grid: { display: false }, ticks: { color: colors.dim, maxTicksLimit: 8, maxRotation: 0, font: { family: "monospace", size: 9 } } },
-        y: { min: 0, max: 100, grid: { color: colors.grid }, ticks: { color: colors.dim, callback: (value) => `${value}%`, font: { family: "monospace", size: 9 } } },
+        x: { grid: { display: false }, ticks: { color: colors.dim, maxTicksLimit: 8, maxRotation: 0, font: { family: "monospace", size: 10.5 } } },
+        y: { min: 0, max: 100, grid: { display: false }, ticks: { color: colors.dim, callback: (value) => `${value}%`, font: { family: "monospace", size: 10.5 } } },
       },
       plugins: {
-        legend: { display: true, align: "end", labels: { color: colors.secondary, usePointStyle: true, boxWidth: 7, font: { family: "monospace", size: 9 } } },
+        legend: { display: true, align: "end", labels: { color: colors.secondary, usePointStyle: true, boxWidth: 7, font: { family: "monospace", size: 10.5 } } },
         tooltip: { backgroundColor: colors.overlay, borderColor: colors.tooltipBorder, borderWidth: 1, titleColor: colors.primary, bodyColor: colors.secondary, callbacks: { label: (context) => `${context.dataset.label}: ${Number(context.raw).toFixed(1)}%` } },
       },
-      elements: { point: { radius: 0, hoverRadius: 3 }, line: { borderWidth: 1.5, tension: 0.18 } },
+      elements: { point: { radius: 0, hoverRadius: 3 }, line: { borderWidth: 3, tension: 0.18, borderCapStyle: "round", borderJoinStyle: "round" } },
     },
   });
 }
@@ -156,6 +158,25 @@ function mergeResources(catalog, live) {
   return [...merged.values()].sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
 }
 
+function csvCell(value) {
+  const text = String(value ?? "");
+  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+function csvForHistory(points, kind) {
+  const fields = kind === "container"
+    ? ["at", "cpuPercent", "memoryUsageBytes", "memoryLimitBytes", "restartCount"]
+    : kind === "service"
+      ? ["at", "upSeconds", "downSeconds", "degradedSeconds", "unknownSeconds", "transitionCount"]
+      : ["at", "cpuPercent", "memoryUsedBytes", "memoryTotalBytes"];
+  const rows = points.map((point) => fields.map((name) => csvCell(field(point, name, name[0].toUpperCase() + name.slice(1)))).join(","));
+  return [fields.join(","), ...rows].join("\r\n") + "\r\n";
+}
+
+function filePart(value) {
+  return String(value || "unknown").trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "unknown";
+}
+
 export function createHistoryController({ api, demo = false, toast, onRangeChange }) {
   const panel = document.getElementById("history-panel");
   const wrap = document.getElementById("history-chart-wrap");
@@ -168,6 +189,7 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
   const resolutionLabel = document.getElementById("history-resolution");
   const quotaLabel = document.getElementById("history-quota");
   const refreshButton = document.getElementById("history-refresh");
+  const exportButton = document.getElementById("history-export");
   const rangeButtons = [...document.querySelectorAll("[data-history-range]")];
   const kindButtons = [...document.querySelectorAll("[data-history-kind]")];
   const chart = createChart(document.getElementById("history-chart"));
@@ -187,6 +209,12 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
   let resources = { container: [], service: [] };
   let resourceSignatures = { container: "", service: "" };
   const selectedResources = { container: "", service: "" };
+  let requestedResource = "";
+  let latestExport = null;
+
+  function exportKey() { return `${node}\u0000${kind}\u0000${selectedResources[kind] || ""}\u0000${range}`; }
+  function syncExportButton() { if (exportButton) exportButton.disabled = !latestExport || latestExport.key !== exportKey() || latestExport.points.length === 0; }
+  function clearExport() { latestExport = null; syncExportButton(); }
 
   function selectRange(next) {
     range = RANGE_LABELS.has(next) ? next : "24h";
@@ -196,6 +224,13 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
       button.classList.toggle("is-active", active);
       button.setAttribute("aria-pressed", String(active));
     }
+    clearExport();
+  }
+
+  function setRange(nextRange, shouldRefresh = true) {
+    selectRange(nextRange);
+    onRangeChange?.(range, shouldRefresh);
+    if (shouldRefresh) refresh();
   }
 
   function syncResourcePicker() {
@@ -207,7 +242,7 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
       return;
     }
     const available = resources[kind];
-    const prior = selectedResources[kind];
+    const prior = requestedResource || selectedResources[kind];
     resourceSelect.replaceChildren();
     for (const resource of available) {
       const option = document.createElement("option");
@@ -215,7 +250,9 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
       option.textContent = resource.label;
       resourceSelect.append(option);
     }
-    selectedResources[kind] = available.some((resource) => resource.id === prior) ? prior : (available[0]?.id || "");
+    const requestedAvailable = available.some((resource) => resource.id === prior);
+    selectedResources[kind] = requestedAvailable ? prior : (available[0]?.id || "");
+    if (requestedResource && (requestedAvailable || available.length > 0)) requestedResource = "";
     resourceSelect.value = selectedResources[kind];
     resourceSelect.disabled = available.length === 0;
     const selected = available.find((resource) => resource.id === selectedResources[kind]);
@@ -273,12 +310,29 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
       chart.data.datasets[1].label = labels[1];
     }
     syncResourcePicker();
+    clearExport();
   }
 
   function setOverlay(message, level = "info") {
     empty.textContent = message;
     empty.dataset.level = level;
     empty.hidden = !message;
+  }
+
+  function updateTheme() {
+    if (!chart) return;
+    const colors = chartColors();
+    chart.data.datasets[0].borderColor = colors.accent;
+    chart.data.datasets[1].borderColor = colors.green;
+    chart.options.scales.x.ticks.color = colors.dim;
+    chart.options.scales.y.grid.color = colors.grid;
+    chart.options.scales.y.ticks.color = colors.dim;
+    chart.options.plugins.legend.labels.color = colors.secondary;
+    chart.options.plugins.tooltip.backgroundColor = colors.overlay;
+    chart.options.plugins.tooltip.borderColor = colors.tooltipBorder;
+    chart.options.plugins.tooltip.titleColor = colors.primary;
+    chart.options.plugins.tooltip.bodyColor = colors.secondary;
+    chart.update("none");
   }
 
   function render(payload) {
@@ -328,6 +382,8 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
       else if (kind === "service") payload = await api.serviceHistory(node, resourceID, range, request.signal);
       else payload = await api.systemHistory(node, range, request.signal);
       render(payload);
+      latestExport = { key: exportKey(), points: Array.isArray(payload?.points) ? payload.points : [] };
+      syncExportButton();
     } catch (error) {
       if (error?.name === "AbortError") return;
       setOverlay(error?.status === 404 ? "No historical samples exist for this resource yet." : (error?.message || "Unable to load metric history."), "error");
@@ -342,9 +398,24 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
   resourceSelect.addEventListener("change", () => {
     selectedResources[kind] = resourceSelect.value;
     syncResourcePicker();
+    clearExport();
     refresh();
   });
   refreshButton.addEventListener("click", () => refresh().catch((error) => toast(error?.message || "History refresh failed.", "error")));
+  exportButton?.addEventListener("click", () => {
+    if (!latestExport || latestExport.key !== exportKey() || !latestExport.points.length) return;
+    const blob = new Blob([csvForHistory(latestExport.points, kind)], { type: "text/csv;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    const resource = kind === "system" ? "system" : (resources[kind].find((item) => item.id === selectedResources[kind])?.label || selectedResources[kind] || kind);
+    link.download = `homelab-${filePart(node)}-${kind}-${filePart(resource)}-${range}.csv`;
+    link.hidden = true;
+    document.body.append(link);
+    link.click();
+    const href = link.href;
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(href), 0);
+  });
   selectRange(range);
   selectKind(kind);
 
@@ -357,6 +428,7 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
       catalogResources = { container: [], service: [] };
       selectedResources.container = "";
       selectedResources.service = "";
+      clearExport();
       applyResources(false);
       nodeLabel.textContent = `NODE · ${node.toUpperCase()}`;
       loadCatalog();
@@ -377,12 +449,18 @@ export function createHistoryController({ api, demo = false, toast, onRangeChang
     activate() {
       window.requestAnimationFrame(() => chart?.resize());
     },
-    refresh,
-    setRange(nextRange, shouldRefresh = true) {
-      selectRange(nextRange);
-      onRangeChange?.(range, shouldRefresh);
+    applyRoute({ range: nextRange, kind: nextKind, resource = "", refresh: shouldRefresh = true } = {}) {
+      if (nextRange) selectRange(nextRange);
+      if (nextKind) selectKind(nextKind);
+      requestedResource = kind === "system" ? "" : String(resource || "").slice(0, 200);
+      if (requestedResource) selectedResources[kind] = requestedResource;
+      syncResourcePicker();
+      onRangeChange?.(range, false);
       if (shouldRefresh) refresh();
     },
+    refresh,
+    setRange,
+    updateTheme,
     range: () => range,
     destroy() { request?.abort(); catalogRequest?.abort(); chart?.destroy(); panel?.removeAttribute("aria-busy"); },
   };

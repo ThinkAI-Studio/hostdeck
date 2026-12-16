@@ -1,58 +1,191 @@
-:root {
-  /* Graphite / amber operational palette. All colour decisions live here. */
-  --bg-base: #101010;
-  --bg-deep: #090909;
-  --bg-surface: #151515;
-  --bg-card: #191919;
-  --bg-card-hover: #202020;
-  --bg-overlay: #111111;
-  --bg-recess: #0d0d0d;
-  --surface-muted: #1d1d1d;
-  --surface-selected: #2a2115;
-  --border: #303030;
-  --border-subtle: #252525;
-  --border-hover: #5a482b;
-  --border-strong: #4a4a4a;
-  --text-primary: #e5e1d9;
-  --text-secondary: #b3afa7;
-  --text-dim: #7e7a73;
-  --text-inverse: #15120d;
-  --text-danger: #ffb4aa;
-  --text-warning: #f1d5a1;
-  --accent: #d99a3d;
-  --accent-hover: #efb35a;
-  --accent-muted: #5b421d;
-  --accent-soft: #2e2416;
-  --green: #55bf78;
-  --green-soft: #172a1e;
-  --yellow: #d7ad45;
-  --yellow-soft: #302715;
-  --orange: #da8737;
-  --red: #e15f59;
-  --red-soft: #351c1b;
-  --gray: #8a877f;
-  --track: #292929;
-  --skeleton: #242424;
-  --skeleton-shine: #303030;
-  --shadow: #000000;
-  --scroll-thumb: #565047;
+/* Self-hosted fonts (OFL). Zero CDN — bundled at build time via go:embed. */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap; src: url("../fonts/inter-400.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 500; font-display: swap; src: url("../fonts/inter-500.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap; src: url("../fonts/inter-600.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 700; font-display: swap; src: url("../fonts/inter-700.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("../fonts/jetbrains-mono-400.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("../fonts/jetbrains-mono-500.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 600; font-display: swap; src: url("../fonts/jetbrains-mono-600.woff2") format("woff2"); }
+
+:root,
+.theme-dark {
+  /* ThinkAI Studio Obsidian / Venice Blue palette for HostDeck (synced with thinkai.id.vn).
+     Base: obsidian void (#010103) + sheet (#050609) + card (#090b10) + Venice Blue (#2985b8 / #38bdf8).
+     WCAG 2.1 AA ratios verified. */
+
+  /* Background surfaces — Stepped Obsidian depth */
+  --bg-deep: #050609;
+  --bg-base: #010103;
+  --bg-surface: #07090d;
+  --bg-card: #090b10;
+  --bg-card-hover: #10141d;
+  --bg-overlay: #090b10;
+  --bg-recess: #030406;
+  --surface-muted: #10141d;
+  --surface-selected: rgba(41, 133, 184, 0.14);
+
+  /* Hairline alpha borders */
+  --border: rgba(255, 255, 255, 0.085);
+  --border-subtle: rgba(255, 255, 255, 0.055);
+  --border-hover: rgba(56, 189, 248, 0.38);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  /* Text typography */
+  --text-primary: #ededed;
+  --text-secondary: rgba(237, 237, 237, 0.74);
+  --text-dim: rgba(237, 237, 237, 0.56);
+  --text-inverse: #05070a;
+  --text-danger: #fecaca;
+  --text-warning: #fde68a;
+
+  /* Accent: ThinkAI Venice Blue / Sky (#2985b8 / #38bdf8) */
+  --accent: #38bdf8;
+  --accent-solid: #2985b8;
+  --accent-hover: #7dd3fc;
+  --accent-muted: rgba(41, 133, 184, 0.45);
+  --accent-soft: rgba(41, 133, 184, 0.14);
+
+  /* Semantic status colors */
+  --green: #4ade80;
+  --green-soft: rgba(74, 222, 128, 0.12);
+  --yellow: #f59e0b;
+  --yellow-soft: rgba(245, 158, 11, 0.14);
+  --gold: #38bdf8;
+  --gold-soft: rgba(56, 189, 248, 0.12);
+  --orange: #fb923c;
+  --red: #f87171;
+  --red-soft: rgba(248, 113, 113, 0.14);
+  --info: #38bdf8;
+
+  /* Specular rim & micro LED glow */
+  --inset-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+  --inset-bevel: inset 0 -1px 0 0 rgba(0, 0, 0, 0.65);
+  --focus-ring: rgba(255, 255, 255, 0.85);
+  --led-glow: drop-shadow(0 0 6px rgba(74, 222, 128, 0.45));
+  --glow-accent: 0 0 14px rgba(56, 189, 248, 0.18);
+  --glow-emerald: 0 0 8px rgba(74, 222, 128, 0.38);
+  --glow-amber: 0 0 10px rgba(245, 158, 11, 0.22);
+  --glow-gold: 0 0 12px rgba(56, 189, 248, 0.22);
+
+  /* UI elements */
+  --gray: #64748b;
+  --track: rgba(255, 255, 255, 0.08);
+  --skeleton: #0f131b;
+  --skeleton-shine: #171d29;
+  --shadow: #010103;
+  --scroll-thumb: rgba(255, 255, 255, 0.18);
   --scroll-track: transparent;
+
+  /* Typography */
   --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+
+  /* Spacing */
   --space-sm: 8px;
   --space-md: 16px;
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Radius — ThinkAI 8/12px precision geometry */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 12px;
+
+  /* Timing — ThinkAI luxury easing */
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --duration: 160ms;
-  --terminal-height: 200px;
-  --terminal-background: #0b0b0b;
-  --terminal-foreground: #ddd8ce;
-  --terminal-cursor: #d99a3d;
-  --terminal-selection: #49391f;
-  --terminal-black: #0b0b0b;
-  --terminal-white: #ddd8ce;
-  --terminal-bright-black: #706c64;
-  --terminal-blue: #9b9589;
-  --terminal-magenta: #c08ba8;
+
+  /* Terminal */
+  --terminal-height: 220px;
+  --terminal-background: #030406;
+  --terminal-foreground: #e2e8f0;
+  --terminal-cursor: #38bdf8;
+  --terminal-selection: rgba(41, 133, 184, 0.28);
+  --terminal-black: #030406;
+  --terminal-white: #e2e8f0;
+  --terminal-bright-black: #64748b;
+  --terminal-blue: #38bdf8;
+  --terminal-magenta: #a78bfa;
+}
+
+.theme-light {
+  /* ThinkAI Studio Archival Paper Blueprint Light Mode (synced with thinkai.id.vn). */
+  --bg-deep: #eceff4;
+  --bg-base: #f4f5f7;
+  --bg-surface: #ffffff;
+  --bg-card: #ffffff;
+  --bg-card-hover: #f8fafc;
+  --bg-overlay: #ffffff;
+  --bg-recess: #eceff4;
+  --surface-muted: #f8fafc;
+  --surface-selected: rgba(29, 111, 163, 0.1);
+  --surface-selected-hover: rgba(29, 111, 163, 0.14);
+
+  --border: rgba(15, 23, 42, 0.11);
+  --border-subtle: rgba(15, 23, 42, 0.06);
+  --border-hover: rgba(29, 111, 163, 0.35);
+  --border-strong: rgba(15, 23, 42, 0.24);
+
+  --text-primary: #0b0e14;
+  --text-secondary: #475569;
+  --text-dim: #64748b;
+  --text-inverse: #ffffff;
+  --text-danger: #b91c1c;
+  --text-warning: #a16207;
+
+  --accent: #1d6fa3;
+  --accent-solid: #1d6fa3;
+  --accent-hover: #155985;
+  --accent-muted: rgba(29, 111, 163, 0.24);
+  --accent-soft: rgba(29, 111, 163, 0.08);
+
+  --green: #15803d;
+  --green-soft: rgba(21, 128, 61, 0.09);
+  --yellow: #a16207;
+  --yellow-soft: rgba(161, 98, 7, 0.1);
+  --gold: #1d6fa3;
+  --gold-soft: rgba(29, 111, 163, 0.08);
+  --orange: #c2410c;
+  --red: #dc2626;
+  --red-soft: rgba(220, 38, 38, 0.08);
+  --info: #1d6fa3;
+
+  --inset-highlight: inset 0 1px 0 0 rgba(255, 255, 255, 0.8);
+  --inset-bevel: inset 0 -1px 0 0 rgba(15, 23, 42, 0.04);
+  --focus-ring: #0b0e14;
+  --led-glow: none;
+  --glow-accent: 0 0 12px rgba(29, 111, 163, 0.12);
+  --glow-emerald: 0 0 10px rgba(21, 128, 61, 0.14);
+  --glow-amber: 0 0 10px rgba(161, 98, 7, 0.14);
+  --glow-gold: 0 0 10px rgba(29, 111, 163, 0.14);
+
+  --gray: #94a3b8;
+  --track: #e2e8f0;
+  --skeleton: #e2e8f0;
+  --skeleton-shine: #f1f5f9;
+  --shadow: rgba(15, 23, 42, 0.08);
+  --scroll-thumb: #cbd5e1;
+  --scroll-track: transparent;
+
+  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+
+  --space-sm: 8px;
+  --space-md: 16px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 12px;
+
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration: 160ms;
+
+  --terminal-height: 220px;
+  --terminal-background: #030406;
+  --terminal-foreground: #e2e8f0;
+  --terminal-cursor: #38bdf8;
+  --terminal-selection: rgba(41, 133, 184, 0.28);
+  --terminal-black: #030406;
+  --terminal-white: #e2e8f0;
+  --terminal-bright-black: #64748b;
+  --terminal-blue: #38bdf8;
+  --terminal-magenta: #a78bfa;
 }

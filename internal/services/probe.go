@@ -8,13 +8,13 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/bnhminh1010/homelab-dashboard/internal/model"
-	xproxy "golang.org/x/net/proxy"
 )
 
 type Resolver interface {
@@ -38,7 +38,8 @@ type ProbeClient interface {
 }
 
 type Prober struct {
-	client *http.Client
+	client      *http.Client
+	dialContext func(context.Context, string, string) (net.Conn, error)
 }
 
 var tailscalePrefixes = [...]netip.Prefix{
@@ -56,58 +57,16 @@ func NewProber(policy ProbePolicy) (*Prober, error) {
 	if policy.Dialer == nil {
 		policy.Dialer = &net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}
 	}
-	var tailnetDialer xproxy.ContextDialer
-	if policy.SOCKS5Address != "" {
-		if err := validateSOCKS5Address(policy.SOCKS5Address); err != nil {
-			return nil, err
-		}
-		dialer, err := xproxy.SOCKS5("tcp", policy.SOCKS5Address, nil, policy.Dialer)
-		if err != nil {
-			return nil, fmt.Errorf("configure Tailscale SOCKS5 proxy: %w", err)
-		}
-		var ok bool
-		tailnetDialer, ok = dialer.(xproxy.ContextDialer)
-		if !ok {
-			return nil, fmt.Errorf("Tailscale SOCKS5 proxy does not support context cancellation")
-		}
-	}
-	transport := &http.Transport{
-		Proxy:                  nil,
-		DisableKeepAlives:      true,
-		ForceAttemptHTTP2:      false,
-		MaxResponseHeaderBytes: 32 << 10,
-		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(address)
-			if err != nil {
-				return nil, fmt.Errorf("parse probe destination: %w", err)
-			}
-			addresses, err := resolveAllowed(ctx, policy.Resolver, host, policy.AllowedPrefixes)
-			if err != nil {
-				return nil, err
-			}
-			var failures []error
-			for _, ip := range addresses {
-				destination := net.JoinHostPort(ip.String(), port)
-				var connection net.Conn
-				if tailnetDialer != nil && isTailscaleAddress(ip) {
-					connection, err = tailnetDialer.DialContext(ctx, network, destination)
-				} else {
-					connection, err = policy.Dialer.DialContext(ctx, network, destination)
-				}
-				if err == nil {
-					return connection, nil
-				}
-				failures = append(failures, err)
-			}
-			return nil, errors.Join(failures...)
-		},
+	transport, err := newProbeTransport(policy)
+	if err != nil {
+		return nil, err
 	}
 	return &Prober{client: &http.Client{
 		Transport: transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}}, nil
+	}, dialContext: transport.DialContext}, nil
 }
 
 func validateSOCKS5Address(address string) error {
@@ -141,7 +100,29 @@ func isTailscaleAddress(address netip.Addr) bool {
 
 func (p *Prober) Probe(ctx context.Context, rawURL string) ProbeResult {
 	started := time.Now()
-	if err := validateHTTPURL(rawURL); err != nil {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return ProbeResult{Status: model.ServiceStatusDown}
+	}
+	if strings.EqualFold(parsed.Scheme, "tcp") {
+		if err := validateTCPURL(rawURL); err != nil || p == nil || p.dialContext == nil {
+			return ProbeResult{Status: model.ServiceStatusDown}
+		}
+		connection, err := p.dialContext(ctx, "tcp", parsed.Host)
+		latency := time.Since(started).Milliseconds()
+		if err != nil {
+			return ProbeResult{Status: model.ServiceStatusDown, LatencyMS: latency}
+		}
+		_ = connection.Close()
+		return ProbeResult{Status: model.ServiceStatusUp, LatencyMS: latency}
+	}
+	if strings.EqualFold(parsed.Scheme, "udp") {
+		return p.probeUDP(ctx, parsed, started)
+	}
+	if strings.EqualFold(parsed.Scheme, "dns") {
+		return p.probeDNS(ctx, parsed, started)
+	}
+	if err := validateHTTPURL(rawURL); err != nil || p == nil || p.client == nil {
 		return ProbeResult{Status: model.ServiceStatusDown}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -165,6 +146,27 @@ func (p *Prober) Probe(ctx context.Context, rawURL string) ProbeResult {
 		status = model.ServiceStatusDegraded
 	}
 	return ProbeResult{Status: status, LatencyMS: latency}
+}
+
+func validateTCPURL(value string) error {
+	if len(value) > 2048 {
+		return fmt.Errorf("must not exceed 2048 bytes")
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "tcp") || parsed.Hostname() == "" || parsed.Port() == "" || parsed.User != nil {
+		return fmt.Errorf("must be an absolute TCP endpoint in the form tcp://host:port")
+	}
+	if parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return fmt.Errorf("TCP probe must not contain a path, query, or fragment")
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("TCP probe port must be between 1 and 65535")
+	}
+	if _, _, err := net.SplitHostPort(parsed.Host); err != nil {
+		return fmt.Errorf("TCP probe must include a valid host and port")
+	}
+	return nil
 }
 
 func resolveAllowed(ctx context.Context, resolver Resolver, host string, allowed []netip.Prefix) ([]netip.Addr, error) {
@@ -292,3 +294,138 @@ func DefaultAllowedPrefixes() []netip.Prefix {
 	}
 	return prefixes
 }
+
+func (p *Prober) probeDNS(ctx context.Context, parsed *url.URL, started time.Time) ProbeResult {
+	if err := validateDNSURL(parsed); err != nil || p == nil || p.dialContext == nil {
+		return ProbeResult{Status: model.ServiceStatusDown}
+	}
+	server, port := parsed.Hostname(), parsed.Port()
+	if port == "" {
+		port = "53"
+	}
+	domain := strings.TrimPrefix(parsed.Path, "/")
+	if !strings.HasSuffix(domain, ".") {
+		domain += "."
+	}
+	queryType := parsed.Query().Get("type")
+	if queryType == "" {
+		queryType = "A"
+	}
+	destination := net.JoinHostPort(server, port)
+	resolver := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return p.dialContext(ctx, network, destination)
+		},
+	}
+	var queryErr error
+	if strings.EqualFold(queryType, "AAAA") {
+		_, queryErr = resolver.LookupNetIP(ctx, "ip6", domain)
+	} else {
+		_, queryErr = resolver.LookupNetIP(ctx, "ip4", domain)
+	}
+	latency := time.Since(started).Milliseconds()
+	if queryErr == nil {
+		return ProbeResult{Status: model.ServiceStatusUp, LatencyMS: latency}
+	}
+	var dnsErr *net.DNSError
+	if errors.As(queryErr, &dnsErr) && dnsErr.IsNotFound {
+		return ProbeResult{Status: model.ServiceStatusUp, LatencyMS: latency}
+	}
+	return ProbeResult{Status: model.ServiceStatusDown, LatencyMS: latency}
+}
+
+func validateDNSURL(parsed *url.URL) error {
+	if !strings.EqualFold(parsed.Scheme, "dns") {
+		return fmt.Errorf("scheme must be dns")
+	}
+	if parsed.Hostname() == "" {
+		return fmt.Errorf("DNS server is required")
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("DNS URL must not contain credentials")
+	}
+	if parsed.Fragment != "" {
+		return fmt.Errorf("DNS URL must not contain fragment")
+	}
+	domain := strings.TrimPrefix(parsed.Path, "/")
+	if domain == "" {
+		return fmt.Errorf("domain name is required")
+	}
+	if len(domain) > 253 {
+		return fmt.Errorf("domain name exceeds 253 characters")
+	}
+	if strings.ContainsAny(domain, " \t\n\r") {
+		return fmt.Errorf("domain name contains whitespace")
+	}
+	if port := parsed.Port(); port != "" {
+		portNum, err := strconv.Atoi(port)
+		if err != nil || portNum < 1 || portNum > 65535 {
+			return fmt.Errorf("port must be 1-65535")
+		}
+	}
+	if queryType := parsed.Query().Get("type"); queryType != "" && !strings.EqualFold(queryType, "A") && !strings.EqualFold(queryType, "AAAA") {
+		return fmt.Errorf("only A and AAAA query types are supported")
+	}
+	return nil
+}
+
+func (p *Prober) probeUDP(ctx context.Context, parsed *url.URL, started time.Time) ProbeResult {
+	if err := validateUDPURL(parsed.String()); err != nil || p == nil || p.dialContext == nil {
+		return ProbeResult{Status: model.ServiceStatusDown}
+	}
+	connection, err := p.dialContext(ctx, "udp", parsed.Host)
+	latency := time.Since(started).Milliseconds()
+	if err != nil {
+		return ProbeResult{Status: model.ServiceStatusDown, LatencyMS: latency}
+	}
+	defer connection.Close()
+
+	deadline := time.Now().Add(1500 * time.Millisecond)
+	_ = connection.SetDeadline(deadline)
+
+	if _, err := connection.Write([]byte{0x00}); err != nil {
+		return ProbeResult{Status: model.ServiceStatusDown, LatencyMS: latency}
+	}
+
+	buffer := make([]byte, 256)
+	_, readErr := connection.Read(buffer)
+	latency = time.Since(started).Milliseconds()
+	if readErr == nil {
+		return ProbeResult{Status: model.ServiceStatusUp, LatencyMS: latency}
+	}
+
+	var netErr net.Error
+	if errors.As(readErr, &netErr) && netErr.Timeout() {
+		return ProbeResult{Status: model.ServiceStatusUp, LatencyMS: latency}
+	}
+
+	msg := strings.ToLower(readErr.Error())
+	if strings.Contains(msg, "refused") || strings.Contains(msg, "reset") || strings.Contains(msg, "unreachable") {
+		return ProbeResult{Status: model.ServiceStatusDown, LatencyMS: latency}
+	}
+
+	return ProbeResult{Status: model.ServiceStatusUp, LatencyMS: latency}
+}
+
+func validateUDPURL(value string) error {
+	if len(value) > 2048 {
+		return fmt.Errorf("must not exceed 2048 bytes")
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "udp") || parsed.Hostname() == "" || parsed.Port() == "" || parsed.User != nil {
+		return fmt.Errorf("must be an absolute UDP endpoint in the form udp://host:port")
+	}
+	if parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return fmt.Errorf("UDP probe must not contain a path, query, or fragment")
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("UDP probe port must be between 1 and 65535")
+	}
+	if _, _, err := net.SplitHostPort(parsed.Host); err != nil {
+		return fmt.Errorf("UDP probe must include a valid host and port")
+	}
+	return nil
+}
+

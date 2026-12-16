@@ -3,28 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#101010">
-  <meta name="description" content="Private Tailscale homelab dashboard for host metrics, services, containers, and container terminals.">
-  <title>Homelab Dashboard · BinhMinh Homelab</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23101010'/%3E%3Cpath d='M8 24 24 8M15 8h9v9' stroke='%23d99a3d' stroke-width='3' fill='none'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/lib/xterm.css">
-  <link rel="stylesheet" href="/css/tokens.css">
-  <link rel="stylesheet" href="/css/style.css">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#010103">
+  <meta name="description" content="Private Tailscale operations console for host metrics, services, containers, and container terminals.">
+  <title>HostDeck · Homelab</title>
+  <script>
+    (() => {
+      try {
+        const saved = localStorage.getItem("homelab.theme");
+        const dark = saved !== "light";
+        document.documentElement.classList.add(dark ? "theme-dark" : "theme-light");
+        document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#010103" : "#f4f5f7");
+      } catch { document.documentElement.classList.add("theme-dark"); }
+    })();
+  </script>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./lib/xterm.css">
+  <link rel="stylesheet" href="./css/tokens.css">
+  <link rel="stylesheet" href="./css/style.css">
 </head>
 <body class="viewer">
   <a class="skip-link" href="#dashboard">Skip to dashboard</a>
   <noscript><div class="noscript-banner">This dashboard requires JavaScript.</div></noscript>
 
   <header class="app-header" role="banner">
-    <button id="sidebar-open" class="icon-button sidebar-open" type="button" aria-label="Open workspace navigation" aria-controls="workspace-sidebar" aria-expanded="false" title="Open navigation">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-    </button>
-    <a class="brand" href="/" aria-label="Homelab dashboard home">
-      <span class="brand-name">HOMELAB DASHBOARD</span>
-    </a>
+    <div class="header-left">
+      <button id="sidebar-open" class="icon-button sidebar-open" type="button" aria-label="Open workspace navigation" aria-controls="workspace-sidebar" aria-expanded="false" title="Open navigation">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+      </button>
+      <a class="brand" href="./" aria-label="HostDeck home">
+        <span class="brand-name">HOSTDECK</span>
+      </a>
+    </div>
+
     <div class="header-status" aria-label="Current dashboard session">
       <span id="demo-badge" class="badge badge-demo" hidden>DEMO</span>
+      <button id="alerts-jump" class="icon-button alerts-jump" type="button" title="Jump to alert center" aria-label="Open alert center">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/>
+          <path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+        </svg>
+      </button>
       <label class="node-switcher" title="Select monitoring node">
         <span class="visually-hidden">Monitoring node</span>
         <span class="node-switcher-dot status-dot" aria-hidden="true"></span>
@@ -38,14 +58,18 @@
       </span>
       <span id="snapshot-partial" class="connection-chip" data-state="partial" aria-label="Partial metrics snapshot" hidden>PARTIAL</span>
       <span id="header-hostname" class="header-hostname mono" title="Server hostname">—</span>
-      <button id="alerts-jump" class="icon-button" type="button" title="Open alert center" aria-label="Open alert center">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-      </button>
       <button id="nodes-open" class="icon-button admin-only" type="button" title="Manage monitoring nodes" aria-label="Manage monitoring nodes">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h7M11 17h7"/></svg>
       </button>
       <button id="settings-open" class="icon-button" type="button" title="Dashboard settings" aria-label="Open dashboard settings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15 1.7 1.7 0 0 0 3.08 14H3v-4h.08A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 8.97 4.6 1.7 1.7 0 0 0 10 3.08V3h4v.08a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.88-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9 1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+      </button>
+      <button id="theme-toggle" class="icon-button" type="button" title="Switch to light theme" aria-label="Switch to light theme" aria-pressed="false">
+        <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg>
+      </button>
+      <button id="help-open" class="icon-button" type="button" title="How to use HostDeck" aria-label="How to use HostDeck" aria-haspopup="dialog" aria-controls="help-dialog">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
       </button>
       <div id="session-identity" class="user-chip" role="group" aria-label="Authenticated Tailscale user" title="Authenticated Tailscale user">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
@@ -70,7 +94,6 @@
         </button>
       </div>
       <nav class="workspace-nav" aria-label="Primary navigation">
-        <p class="sidebar-group-label">MONITORING</p>
         <button class="workspace-nav-item is-active" type="button" data-workspace="overview" aria-current="page" aria-label="Overview workspace" title="Overview">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span class="sidebar-label">Overview</span>
         </button>
@@ -83,9 +106,11 @@
         <button class="workspace-nav-item" type="button" data-workspace="nodes" aria-current="false" aria-label="Nodes workspace" title="Nodes">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="16" height="6" rx="1"/><rect x="4" y="15" width="16" height="6" rx="1"/><path d="M8 6h.01M8 18h.01M12 6h4M12 18h4"/></svg><span class="sidebar-label">Nodes</span>
         </button>
-        <p class="sidebar-group-label">OBSERVABILITY</p>
         <button class="workspace-nav-item" type="button" data-workspace="history" aria-current="false" aria-label="History workspace" title="History">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5M12 7v5l3 2"/></svg><span class="sidebar-label">History</span>
+        </button>
+        <button class="workspace-nav-item" type="button" data-workspace="logs" aria-current="false" aria-label="Logs workspace" title="Logs">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="3"/></svg><span class="sidebar-label">Logs</span>
         </button>
         <button class="workspace-nav-item" type="button" data-workspace="alerts" aria-current="false" aria-label="Alerts workspace" title="Alerts">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.4 2.9 17a2 2 0 0 0 1.8 3h14.6a2 2 0 0 0 1.8-3L13.7 3.4a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></svg><span class="sidebar-label">Alerts</span>
@@ -102,32 +127,36 @@
     <main id="dashboard" class="dashboard-grid" tabindex="-1">
       <section id="workspace-overview" class="dashboard-workspace workspace-overview" data-workspace-panel="overview" aria-labelledby="overview-title">
       <section id="health-overview" class="panel health-overview" aria-labelledby="overview-title" data-workspace-focus tabindex="-1">
-        <h1 id="overview-title" class="visually-hidden" tabindex="-1">Homelab health overview</h1>
+        <h1 id="overview-title" class="visually-hidden" tabindex="-1">HostDeck health overview</h1>
         <div class="health-cell health-cell-primary">
           <span class="health-label">OVERALL HEALTH</span>
           <strong id="overview-health" class="health-value" data-state="waiting"><span class="status-dot" aria-hidden="true"></span>WAITING</strong>
           <span id="overview-health-detail" class="health-detail">Connecting to the dashboard</span>
         </div>
+        <button id="overview-attention-kpi" class="health-cell health-cell-action" type="button" aria-label="Open active alerts">
+          <span class="health-label">NEEDS ATTENTION</span>
+          <strong id="overview-attention-total" class="health-value mono">UNAVAILABLE</strong>
+          <span id="overview-attention-detail" class="health-detail">Connection required</span>
+        </button>
+        <button id="overview-services-kpi" class="health-cell health-cell-action" type="button" aria-label="Open services inventory">
+          <span class="health-label">SERVICES</span>
+          <strong id="overview-services" class="health-value mono">UNAVAILABLE</strong>
+          <span id="overview-services-detail" class="health-detail">Waiting for inventory</span>
+        </button>
+        <button id="overview-containers-kpi" class="health-cell health-cell-action" type="button" aria-label="Open containers inventory">
+          <span class="health-label">CONTAINERS</span>
+          <strong id="overview-containers" class="health-value mono">UNAVAILABLE</strong>
+          <span id="overview-containers-detail" class="health-detail">Waiting for Podman</span>
+        </button>
         <div class="health-cell">
-          <span class="health-label">METRICS STREAM</span>
+          <span class="health-label">DATA FRESHNESS</span>
           <strong id="overview-connection" class="health-value mono" data-state="connecting">CONNECTING</strong>
           <span id="overview-updated" class="health-detail mono">No snapshot yet</span>
         </div>
-        <div class="health-cell">
-          <span class="health-label">SERVICES</span>
-          <strong id="overview-services" class="health-value mono">0 / 0 UP</strong>
-          <span id="overview-services-detail" class="health-detail">Waiting for inventory</span>
-        </div>
-        <div class="health-cell">
-          <span class="health-label">CONTAINERS</span>
-          <strong id="overview-containers" class="health-value mono">0 / 0 RUNNING</strong>
-          <span id="overview-containers-detail" class="health-detail">Waiting for Podman</span>
-        </div>
       </section>
 
-      <div class="overview-layout">
-      <div class="overview-primary">
-        <section id="overview-attention" class="panel overview-attention" aria-labelledby="overview-attention-title">
+      <div class="overview-layout" aria-label="Overview widgets">
+        <section id="overview-attention" class="panel overview-widget overview-attention" data-widget-size="full" data-overview-widget="overview-attention" aria-labelledby="overview-attention-title">
           <header class="panel-header compact">
             <div>
               <h2 id="overview-attention-title">Needs Attention</h2>
@@ -140,30 +169,55 @@
           <div id="overview-attention-list" class="overview-action-list" aria-label="Items requiring attention"></div>
           <div id="overview-attention-empty" class="overview-empty-state">
             <span class="status-dot" aria-hidden="true"></span>
-            <span>No incidents need action.</span>
+            <span>No incidents need action.<span class="empty-hint"><a class="btn btn-ghost btn-small" href="/alerts">Configure alerts</a> <a class="text-button" href="?">Learn more</a></span></span>
           </div>
         </section>
 
-        <section id="overview-service-pulse" class="panel overview-service-pulse" aria-labelledby="overview-service-pulse-title" hidden>
+        <section id="overview-trend" class="panel overview-widget overview-trend" data-widget-size="medium" data-overview-widget="overview-trend" aria-labelledby="overview-trend-title">
           <header class="panel-header compact">
             <div>
-              <h2 id="overview-service-pulse-title">Probe Results</h2>
+              <h2 id="overview-trend-title">Resource Trend</h2>
             </div>
-            <span id="overview-service-pulse-count" class="count-badge mono">0</span>
+            <div class="panel-actions">
+              <button id="overview-trend-open" class="text-button" type="button">OPEN HISTORY</button>
+              <button id="overview-trend-refresh" class="text-button" type="button">REFRESH</button>
+            </div>
           </header>
-          <div id="overview-service-pulse-list" class="overview-action-list"></div>
-          <div id="overview-service-pulse-empty" class="overview-empty-state">No services with a configured probe.</div>
+          <div id="overview-trend-chart-wrap" class="overview-trend-chart-wrap" aria-busy="false">
+            <canvas id="overview-trend-chart" width="640" height="190" aria-label="24-hour CPU, memory, and disk utilization trend"></canvas>
+            <div id="overview-trend-status" class="overview-trend-status" role="status">Open Overview to load 24-hour history.</div>
+          </div>
+          <footer class="overview-trend-footer mono">
+            <span id="overview-trend-node">NODE · LOCAL</span>
+            <span id="overview-trend-resolution">24H · WAITING</span>
+          </footer>
         </section>
-      </div>
 
-      <aside class="overview-secondary" aria-label="Host snapshot and 24-hour trend">
-        <section id="system-card" class="panel system-panel" aria-labelledby="system-title system-hostname" aria-busy="true">
+        <section id="overview-recent-changes" class="panel overview-widget overview-recent-changes" data-widget-size="small" data-overview-widget="overview-recent-changes" aria-labelledby="overview-recent-changes-title">
+          <header class="panel-header compact">
+            <div>
+              <h2 id="overview-recent-changes-title">Recent Changes</h2>
+            </div>
+            <div class="panel-actions">
+              <button id="overview-recent-changes-refresh" class="text-button" type="button">REFRESH</button>
+            </div>
+          </header>
+          <div id="overview-recent-changes-list" class="overview-action-list" aria-label="Recent operational changes"></div>
+          <div id="overview-recent-changes-empty" class="overview-empty-state">No recorded operational changes in the last 24 hours.<span class="empty-hint"><a class="btn btn-ghost btn-small" href="/history">View history</a> <a class="text-button" href="#history">Learn more</a></span></div>
+          <footer class="overview-trend-footer mono">
+            <span id="overview-recent-changes-node">NODE · LOCAL</span>
+            <span id="overview-recent-changes-status" role="status" aria-live="polite" aria-atomic="true">24H · WAITING</span>
+          </footer>
+        </section>
+        <section id="system-card" class="panel overview-widget system-panel" data-widget-size="medium" data-overview-widget="system-card" aria-labelledby="system-title system-hostname" aria-busy="true">
           <header class="panel-header">
             <div>
               <h2 id="system-title" class="visually-hidden">System health and metrics</h2>
               <div id="system-hostname" class="node-name mono">Connecting…</div>
             </div>
-            <span id="system-status" class="badge badge-muted"><span class="status-dot" aria-hidden="true"></span>WAITING</span>
+            <div class="panel-actions">
+              <span id="system-status" class="badge badge-muted"><span class="status-dot" aria-hidden="true"></span>WAITING</span>
+            </div>
           </header>
 
           <div class="metric-block">
@@ -215,23 +269,49 @@
           </footer>
         </section>
 
-        <section id="overview-trend" class="panel overview-trend" aria-labelledby="overview-trend-title">
+        <section id="overview-service-pulse" class="panel overview-widget overview-service-pulse" data-widget-size="small" data-overview-widget="overview-service-pulse" aria-labelledby="overview-service-pulse-title">
           <header class="panel-header compact">
             <div>
-              <h2 id="overview-trend-title">Resource Trend</h2>
+              <h2 id="overview-service-pulse-title">Probe Coverage</h2>
             </div>
-            <button id="overview-trend-refresh" class="text-button" type="button">REFRESH</button>
+            <div class="panel-actions">
+              <span class="panel-context mono">CONFIGURED / TOTAL</span>
+              <span id="overview-service-pulse-count" class="count-badge mono">0 / 0</span>
+            </div>
           </header>
-          <div id="overview-trend-chart-wrap" class="overview-trend-chart-wrap" aria-busy="false">
-            <canvas id="overview-trend-chart" width="640" height="190" aria-label="24-hour CPU, memory, and disk utilization trend"></canvas>
-            <div id="overview-trend-status" class="overview-trend-status" role="status">Open Overview to load 24-hour history.</div>
-          </div>
-          <footer class="overview-trend-footer mono">
-            <span id="overview-trend-node">NODE · LOCAL</span>
-            <span id="overview-trend-resolution">24H · WAITING</span>
-          </footer>
+          <div id="overview-service-pulse-list" class="overview-action-list"></div>
+          <div id="overview-service-pulse-empty" class="overview-empty-state">No services have a configured health probe.<span class="empty-hint">Use <a class="btn btn-primary btn-small" href="/services/add">+ ADD SERVICE</a> in the panel header to register an endpoint.</span></div>
         </section>
-      </aside>
+
+        <section id="overview-quick-launchpad" class="panel overview-widget overview-content-widget overview-quick-launchpad" data-widget-size="full" data-overview-widget="overview-quick-launchpad" aria-labelledby="overview-quick-launchpad-title" hidden>
+          <header class="panel-header compact"><div><span class="panel-context mono">SHORTCUTS</span><h2 id="overview-quick-launchpad-title">Quick Launchpad</h2></div><div class="panel-actions"><span id="overview-launchpad-count" class="count-badge mono">0</span></div></header>
+          <div id="overview-launchpad-list" class="launchpad-list" aria-label="Saved dashboard bookmarks"></div>
+          <div id="overview-launchpad-empty" class="overview-empty-state">No launchpad links configured.<span class="empty-hint"><a class="btn btn-ghost btn-small" href="/dashboards">Add shortcut</a> <a class="text-button" href="/dashboards/customize">Manage links</a></span></div>
+        </section>
+
+        <section id="overview-service-groups" class="panel overview-widget overview-content-widget overview-service-groups" data-widget-size="medium" data-overview-widget="overview-service-groups" aria-labelledby="overview-service-groups-title" hidden>
+          <header class="panel-header compact"><div><span class="panel-context mono">INVENTORY</span><h2 id="overview-service-groups-title">Service Groups</h2></div><span id="overview-service-groups-count" class="count-badge mono">0</span></header>
+          <div id="overview-service-groups-list" class="service-groups-list"></div>
+          <div id="overview-service-groups-empty" class="overview-empty-state">No service groups available.<span class="empty-hint"><a class="btn btn-ghost btn-small" href="/service-groups/create">Create group</a> <a class="text-button" href="/service-groups/browse">Browse groups</a></span></div>
+        </section>
+
+        <section id="overview-top-containers" class="panel overview-widget overview-content-widget overview-top-containers" data-widget-size="medium" data-overview-widget="overview-top-containers" aria-labelledby="overview-top-containers-title" hidden>
+          <header class="panel-header compact"><div><span class="panel-context mono">RUNTIME</span><h2 id="overview-top-containers-title">Top Containers</h2></div><div id="overview-top-containers-sort" class="segmented-control" role="group" aria-label="Container ranking"><button type="button" data-container-rank="cpu" aria-pressed="true">CPU</button><button type="button" data-container-rank="ram" aria-pressed="false">RAM</button><button type="button" data-container-rank="issues" aria-pressed="false">ISSUES</button></div></header>
+          <div id="overview-top-containers-list" class="top-containers-list"></div>
+          <div id="overview-top-containers-empty" class="overview-empty-state">No containers reported.<span class="empty-hint">The node agent on the host reports them automatically. <a class="btn btn-ghost btn-small" href="/containers/refresh">Refresh now</a> or <a class="text-button" href="/docs/containers">learn how</a>.</span></div>
+        </section>
+
+        <section id="overview-storage-pools" class="panel overview-widget overview-content-widget overview-storage-pools" data-widget-size="small" data-overview-widget="overview-storage-pools" aria-labelledby="overview-storage-pools-title" hidden>
+          <header class="panel-header compact"><div><span class="panel-context mono">CAPACITY</span><h2 id="overview-storage-pools-title">Storage Pools</h2></div><span id="overview-storage-smart-status" class="panel-context mono" role="status" aria-live="polite">SMART UNAVAILABLE</span></header>
+          <div id="overview-storage-pools-list" class="storage-pools-list"></div>
+          <div id="overview-storage-pools-empty" class="overview-empty-state">No disk data in the latest snapshot.<span class="empty-hint"><a class="btn btn-ghost btn-small" href="/settings/node-agent">Configure node agent</a> <a class="text-button" href="/docs/storage">Learn more</a></span></div>
+        </section>
+
+        <section id="overview-operator-notes" class="panel overview-widget overview-content-widget overview-operator-notes" data-widget-size="small" data-overview-widget="overview-operator-notes" aria-labelledby="overview-operator-notes-title" hidden>
+          <header class="panel-header compact"><div><span class="panel-context mono">HANDOFF</span><h2 id="overview-operator-notes-title">Operator Notes</h2></div><span id="overview-note-status" class="panel-context mono" role="status" aria-live="polite">NOT LOADED</span></header>
+          <label class="operator-note-field"><span class="visually-hidden">Shared operator note</span><textarea id="overview-operator-note-input" maxlength="4096" rows="5" placeholder="No note recorded."></textarea> <a class="text-button" href="#notes-guideline">Guidelines</a></span></label>
+          <footer class="overview-trend-footer mono"><span id="overview-note-updated">SHARED NOTE</span><span id="overview-note-permission">READ ONLY</span></footer>
+        </section>
       </div>
       </section>
 
@@ -260,6 +340,7 @@
               <button class="range-button" type="button" data-history-range="30d">30D</button>
               <button class="range-button" type="button" data-history-range="90d">90D</button>
             </div>
+            <button id="history-export" class="text-button" type="button" disabled>EXPORT CSV</button>
           </div>
         </header>
         <div class="history-body">
@@ -289,6 +370,42 @@
       </section>
       </section>
 
+      <section id="workspace-logs" class="dashboard-workspace workspace-logs" data-workspace-panel="logs" aria-labelledby="logs-title" hidden>
+        <section id="logs-panel" class="panel logs-panel" aria-labelledby="logs-title" aria-busy="false" data-workspace-focus tabindex="-1">
+          <header class="panel-header compact">
+            <div>
+              <span class="eyebrow mono">LOCAL RETAINED LOGS</span>
+              <h2 id="logs-title" tabindex="-1">Logs</h2>
+            </div>
+            <div class="panel-actions"><span id="logs-status" class="badge badge-muted" data-state="muted">CHECKING</span></div>
+          </header>
+          <div class="logs-toolbar">
+            <div class="history-controls" role="group" aria-label="Logs range">
+              <button class="range-button" type="button" data-logs-range="15m" aria-pressed="false">15M</button>
+              <button class="range-button is-active" type="button" data-logs-range="1h" aria-pressed="true">1H</button>
+              <button class="range-button" type="button" data-logs-range="6h" aria-pressed="false">6H</button>
+              <button class="range-button" type="button" data-logs-range="24h" aria-pressed="false">24H</button>
+              <button class="range-button" type="button" data-logs-range="7d" aria-pressed="false">7D</button>
+            </div>
+            <label><span class="visually-hidden">Service</span><select id="logs-service" aria-label="Filter logs by service"><option value="">All services</option></select></label>
+            <label><span class="visually-hidden">Container</span><select id="logs-container" aria-label="Filter logs by container"><option value="">All containers</option></select></label>
+            <label><span class="visually-hidden">Log level</span><select id="logs-level" aria-label="Filter logs by level"><option value="">All levels</option><option value="debug">Debug</option><option value="info">Info</option><option value="warn">Warn</option><option value="error">Error</option></select></label>
+            <div class="logs-search">
+              <label for="logs-search" class="visually-hidden">Search log text</label>
+              <kbd class="search-shortcut" aria-hidden="true">/</kbd>
+              <input id="logs-search" data-workspace-filter type="search" maxlength="160" placeholder="Search text; press Enter" autocomplete="off">
+              <button id="logs-regex-toggle" class="logs-regex-toggle" type="button" aria-label="Use regular expression search" aria-pressed="false" title="Use Regular Expression (.*)">.*</button>
+            </div>
+            <span id="logs-match-status" class="logs-match-status mono" role="status" aria-live="polite">NO SEARCH</span>
+            <button id="logs-refresh" class="text-button" type="button">REFRESH</button>
+          </div>
+          <p class="logs-note">Searches retained logs from the local node. Use the container terminal for a live Podman stream.</p>
+          <div id="logs-list" class="historical-logs-list" aria-live="polite"></div>
+          <p id="logs-empty" class="logs-empty" role="status">Select a range to query retained logs.</p>
+          <footer class="logs-footer mono"><span id="logs-context">1H · LOCAL</span><span>MAX 200 ENTRIES · 7D RETENTION</span></footer>
+        </section>
+      </section>
+
       <section id="workspace-alerts" class="dashboard-workspace workspace-alerts" data-workspace-panel="alerts" aria-labelledby="alerts-title" hidden>
       <section id="alerts-card" class="panel alerts-panel dashboard-alerts" aria-labelledby="alerts-title">
         <header class="panel-header compact">
@@ -316,9 +433,24 @@
             <div class="panel-actions">
               <span id="services-stale" class="badge badge-degraded" hidden>⚠ STALE</span>
               <span id="services-count" class="count-badge mono">0</span>
+              <button id="services-filter-toggle" class="text-button inventory-filter-toggle" type="button" aria-controls="services-filter-bar" aria-expanded="false">FILTERS</button>
               <button id="focus-add-service" class="button button-ghost button-small admin-only" type="button">+ ADD SERVICE</button>
             </div>
           </header>
+          <div id="services-filter-bar" class="inventory-filter-bar" role="group" aria-label="Filter services" data-collapsed="true">
+            <label class="visually-hidden" for="services-filter-input">Filter services by name, endpoint, or status</label>
+            <div class="inventory-filter-input-wrap">
+              <input id="services-filter-input" class="inventory-filter-input mono" data-workspace-filter type="search" placeholder="FILTER NAME OR ENDPOINT" autocomplete="off" />
+              <kbd class="search-shortcut" aria-hidden="true">/</kbd>
+            </div>
+            <div class="inventory-filter-controls">
+              <button class="inventory-filter is-active" type="button" data-service-filter="all" aria-pressed="true">ALL</button>
+              <button class="inventory-filter" type="button" data-service-filter="attention" aria-pressed="false">NEEDS ATTENTION</button>
+              <button class="inventory-filter" type="button" data-service-filter="up" aria-pressed="false">UP</button>
+              <button class="inventory-filter" type="button" data-service-filter="unknown" aria-pressed="false">NO PROBE</button>
+            </div>
+            <span id="services-filter-count" class="inventory-filter-count mono" aria-live="polite">0 / 0 SHOWN</span>
+          </div>
           <div class="services-table-head mono" aria-hidden="true">
             <span>Service</span><span>Endpoint</span><span>Status</span><span>Latency</span><span>Checked</span><span></span>
           </div>
@@ -349,8 +481,25 @@
             <div>
               <h2 id="containers-title" tabindex="-1">Containers</h2>
             </div>
-            <span id="containers-count" class="count-badge mono">0</span>
+            <div class="panel-actions">
+              <span id="containers-count" class="count-badge mono">0</span>
+              <button id="containers-filter-toggle" class="text-button inventory-filter-toggle" type="button" aria-controls="containers-filter-bar" aria-expanded="false">FILTERS</button>
+            </div>
           </header>
+          <div id="containers-filter-bar" class="inventory-filter-bar" role="group" aria-label="Filter containers" data-collapsed="true">
+            <label class="visually-hidden" for="containers-filter-input">Filter containers by name, image, or state</label>
+            <div class="inventory-filter-input-wrap">
+              <input id="containers-filter-input" class="inventory-filter-input mono" data-workspace-filter type="search" placeholder="FILTER NAME, IMAGE, OR STATE" autocomplete="off" />
+              <kbd class="search-shortcut" aria-hidden="true">/</kbd>
+            </div>
+            <div class="inventory-filter-controls">
+              <button class="inventory-filter is-active" type="button" data-container-filter="all" aria-pressed="true">ALL</button>
+              <button class="inventory-filter" type="button" data-container-filter="attention" aria-pressed="false">NEEDS ATTENTION</button>
+              <button class="inventory-filter" type="button" data-container-filter="running" aria-pressed="false">RUNNING</button>
+              <button class="inventory-filter" type="button" data-container-filter="stopped" aria-pressed="false">STOPPED</button>
+            </div>
+            <span id="containers-filter-count" class="inventory-filter-count mono" aria-live="polite">0 / 0 SHOWN</span>
+          </div>
           <div id="containers-list" class="containers-list" aria-busy="true">
             <div class="container-item skeleton-container" aria-hidden="true"></div>
             <div class="container-item skeleton-container" aria-hidden="true"></div>
@@ -378,10 +527,24 @@
 
       <section id="workspace-topology" class="dashboard-workspace workspace-topology" data-workspace-panel="topology" aria-labelledby="topology-title" hidden>
         <section class="panel topology-panel" aria-labelledby="topology-title" data-workspace-focus tabindex="-1">
-          <header class="panel-header"><div><h2 id="topology-title" tabindex="-1">Service Topology</h2></div><span id="topology-count" class="count-badge mono">0</span></header>
+          <header class="panel-header">
+            <div><h2 id="topology-title" tabindex="-1">Service Topology</h2></div>
+            <div class="panel-actions topology-actions">
+              <span id="topology-count" class="count-badge mono">0</span>
+              <button id="topology-arrange-toggle" class="text-button" type="button" aria-pressed="false">ARRANGE</button>
+              <button id="topology-zoom-out" class="icon-button" type="button" aria-label="Zoom topology out" title="Zoom out">−</button>
+              <span id="topology-zoom-level" class="panel-context mono">100%</span>
+              <button id="topology-zoom-in" class="icon-button" type="button" aria-label="Zoom topology in" title="Zoom in">+</button>
+              <button id="topology-reset-layout" class="text-button" type="button">RESET</button>
+            </div>
+          </header>
           <p class="topology-hint">Arrows run from the dependent service to the service it needs. Relationships are curated; no traffic is inferred.</p>
           <p id="topology-scroll-hint" class="topology-scroll-hint">Scroll horizontally to inspect the map.</p>
-          <div id="topology-canvas" class="topology-canvas" role="region" aria-label="Manual service dependency topology" aria-describedby="topology-scroll-hint"></div>
+          <div id="topology-visual-layout" class="topology-visual-layout">
+            <div id="topology-canvas" class="topology-canvas" role="region" aria-label="Manual service dependency topology" aria-describedby="topology-scroll-hint"></div>
+            <aside id="topology-dependency-tree" class="topology-dependency-tree" aria-label="Service dependency tree"></aside>
+          </div>
+          <div id="topology-tooltip" class="topology-tooltip" role="status" hidden></div>
           <div id="topology-edge-list" class="topology-edge-list" aria-label="Curated dependency relationships" hidden></div>
           <form id="topology-form" class="topology-form admin-only" autocomplete="off">
             <label><span>DEPENDENT</span><select id="topology-dependent" required></select></label>
@@ -405,12 +568,19 @@
         <div class="terminal-tools">
           <button id="terminal-host-shell" class="terminal-button terminal-host-button" type="button" title="Open a Bash shell on the homelab host" hidden>HOST SHELL</button>
           <button id="terminal-clear" class="terminal-button" type="button">CLEAR</button>
-          <button id="terminal-bell" class="terminal-button" type="button">BELL</button>
           <button id="terminal-disconnect" class="terminal-button" type="button" hidden>DISCONNECT</button>
           <button id="terminal-toggle" class="terminal-button terminal-toggle" type="button" aria-expanded="false" aria-controls="terminal-body" aria-label="Expand terminal workbench" title="Expand terminal workbench"><span>EXPAND</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg></button>
         </div>
       </header>
       <div id="terminal-body" class="terminal-body">
+        <div id="terminal-mobile-keys" class="terminal-mobile-keys" aria-label="Terminal mobile quick keys">
+          <button type="button" class="terminal-key-btn" data-key="ESC">ESC</button>
+          <button type="button" class="terminal-key-btn" data-key="TAB">TAB</button>
+          <button type="button" class="terminal-key-btn" data-key="CTRL_C">CTRL+C</button>
+          <button type="button" class="terminal-key-btn" data-key="UP">▲</button>
+          <button type="button" class="terminal-key-btn" data-key="DOWN">▼</button>
+          <button type="button" class="terminal-key-btn" data-key="CLEAR">CLEAR</button>
+        </div>
         <div id="terminal" class="terminal" aria-label="Host and container terminal"></div>
         <section id="log-viewer" class="log-viewer" aria-label="Container logs" hidden>
           <div class="log-viewer-toolbar">
@@ -435,12 +605,85 @@
       <input name="id" type="hidden">
       <div class="form-grid">
         <label class="full"><span>NAME</span><input name="name" type="text" maxlength="40" required></label>
+        <label><span>CATEGORY</span><input name="category" type="text" maxlength="40" placeholder="Uncategorized"></label>
+        <label><span>TAGS <small>(comma separated)</small></span><input name="tags" type="text" maxlength="160" placeholder="ops, internal"></label>
         <label class="full"><span>DISPLAY URL OR PORT</span><input name="displayUrl" type="text" maxlength="300" placeholder="8080 or https://service.tailnet.ts.net" required></label>
-        <label class="full"><span>PROBE URL <small>(optional)</small></span><input name="probeUrl" type="url" maxlength="300"></label>
+        <label><span>PROBE TYPE</span><select name="probeType"><option value="none">NONE</option><option value="http">HTTP / HTTPS</option><option value="tcp">TCP</option><option value="udp">UDP</option><option value="dns">DNS</option></select></label>
+        <label><span>PROBE ENDPOINT <small>(optional)</small></span><input name="probeUrl" type="text" maxlength="300" placeholder="https://... / tcp://... / udp://..." autocapitalize="off" spellcheck="false"></label>
       </div>
       <p id="service-form-error" class="form-error" role="alert" hidden></p>
       <footer><button class="button button-ghost" type="button" data-dialog-close>CANCEL</button><button id="service-form-submit" class="button button-primary" type="submit">ADD SERVICE</button></footer>
     </form>
+  </dialog>
+
+  <dialog id="container-inspect-dialog" class="modal modal-wide" aria-labelledby="container-inspect-title">
+    <div class="modal-form inspect-dialog-content">
+      <header class="inspect-header">
+        <div>
+          <div class="inspect-title-row">
+            <h2 id="container-inspect-title">Container Inspect</h2>
+            <span id="inspect-status-badge" class="badge">RUNNING</span>
+          </div>
+          <p id="inspect-image-label" class="mono text-muted"></p>
+        </div>
+        <button class="icon-button" type="button" data-dialog-close aria-label="Close dialog">×</button>
+      </header>
+
+      <div class="inspect-nav-tabs" role="tablist">
+        <button type="button" class="inspect-tab is-active" data-tab="networking" role="tab" aria-selected="true"><svg class="inspect-tab-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M5 3v6a2 2 0 0 0 2 2h6M5 9l-3 3M8 5h5"/></svg> NETWORKING</button>
+        <button type="button" class="inspect-tab" data-tab="mounts" role="tab" aria-selected="false"><svg class="inspect-tab-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM2.5 6.5h11M8 3.5v9"/></svg> MOUNTS</button>
+        <button type="button" class="inspect-tab" data-tab="env" role="tab" aria-selected="false"><svg class="inspect-tab-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11M2.5 8h11M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg> ENVIRONMENT</button>
+        <button type="button" class="inspect-tab" data-tab="controls" role="tab" aria-selected="false"><svg class="inspect-tab-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg> CONTROLS</button>
+      </div>
+
+      <div class="inspect-body">
+        <div id="inspect-tab-networking" class="inspect-tab-pane is-active">
+          <div class="inspect-section">
+            <h4>IP ADDRESS & NETWORK</h4>
+            <div id="inspect-network-info" class="inspect-kv-grid"></div>
+          </div>
+          <div class="inspect-section">
+            <h4>PORT BINDINGS</h4>
+            <div id="inspect-ports-table" class="inspect-table-wrap"></div>
+          </div>
+        </div>
+
+        <div id="inspect-tab-mounts" class="inspect-tab-pane" hidden>
+          <div class="inspect-section">
+            <h4>VOLUME MOUNTS</h4>
+            <div id="inspect-mounts-table" class="inspect-table-wrap"></div>
+          </div>
+        </div>
+
+        <div id="inspect-tab-env" class="inspect-tab-pane" hidden>
+          <div class="inspect-section">
+            <div class="inspect-section-head">
+              <h4>ENVIRONMENT VARIABLES</h4>
+              <button id="inspect-reveal-all-btn" type="button" class="button button-ghost button-small"><svg class="inspect-btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M1.5 8s2.5-4 6.5-4 6.5 4 6.5 4-2.5 4-6.5 4S1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/></svg> REVEAL ALL SECRETS</button>
+            </div>
+            <div id="inspect-env-table" class="inspect-table-wrap"></div>
+          </div>
+        </div>
+
+        <div id="inspect-tab-controls" class="inspect-tab-pane" hidden>
+          <div class="inspect-section">
+            <h4>EXECUTION CONFIGURATION</h4>
+            <div id="inspect-exec-info" class="inspect-kv-grid"></div>
+          </div>
+          <div class="inspect-section inspect-actions-section">
+            <h4>QUICK ACTIONS</h4>
+            <div class="inspect-actions-row">
+              <button id="inspect-action-restart" type="button" class="button button-secondary"><svg class="inspect-btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2v3h-3"/></svg> RESTART CONTAINER</button>
+              <button id="inspect-action-stop" type="button" class="button button-danger"><svg class="inspect-btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1"/></svg> STOP CONTAINER</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <footer>
+        <button class="button button-ghost" type="button" data-dialog-close>CLOSE</button>
+      </footer>
+    </div>
   </dialog>
 
   <dialog id="delete-dialog" class="modal modal-small" aria-labelledby="delete-dialog-title">
@@ -450,6 +693,21 @@
       <input name="id" type="hidden">
       <p id="delete-form-error" class="form-error" role="alert" hidden></p>
       <footer><button class="button button-ghost" type="button" data-dialog-close>CANCEL</button><button class="button button-danger" type="submit">DELETE</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="launchpad-dialog" class="modal modal-small" aria-labelledby="launchpad-dialog-title">
+    <form id="launchpad-form" class="modal-form" autocomplete="off">
+      <header><div><h2 id="launchpad-dialog-title">Add launchpad link</h2></div><button class="icon-button" type="button" data-dialog-close aria-label="Close dialog">×</button></header>
+      <input name="id" type="hidden">
+      <div class="form-grid">
+        <label class="full"><span>TITLE</span><input name="title" maxlength="80" required></label>
+        <label class="full"><span>URL</span><input name="url" type="url" maxlength="400" placeholder="https://service.example" required></label>
+        <label><span>ICON</span><select name="icon"><option value="link">LINK</option><option value="server">SERVER</option><option value="storage">STORAGE</option><option value="network">NETWORK</option></select></label>
+        <label><span>TAG <small>(optional)</small></span><input name="tag" maxlength="16"></label>
+      </div>
+      <p id="launchpad-form-error" class="form-error" role="alert" hidden></p>
+      <footer><button class="button button-ghost" type="button" data-dialog-close>CANCEL</button><button id="launchpad-form-submit" class="button button-primary" type="submit">ADD LINK</button></footer>
     </form>
   </dialog>
 
@@ -481,6 +739,11 @@
           <div class="subsection-header"><h3 id="alert-rules-title">RULES</h3><button id="alert-rule-add" class="button button-ghost button-small admin-only" type="button">+ NEW RULE</button></div>
           <div id="alert-rules-list" class="management-list"><div class="skeleton-line"></div></div>
         </section>
+        <section aria-labelledby="maintenance-windows-title">
+          <div class="subsection-header"><h3 id="maintenance-windows-title">MAINTENANCE WINDOWS</h3><button id="maintenance-window-add" class="button button-ghost button-small admin-only" type="button">+ NEW WINDOW</button></div>
+          <p class="panel-context mono">Recurring local-time periods suppress delivery only; alert state remains visible.</p>
+          <div id="maintenance-windows-list" class="management-list"><div class="skeleton-line"></div></div>
+        </section>
         <section aria-labelledby="alert-events-title">
           <div class="subsection-header"><h3 id="alert-events-title">RECENT EVENTS</h3></div>
           <div id="alert-events-list" class="management-list"><div class="skeleton-line"></div></div>
@@ -488,6 +751,18 @@
         <section class="notification-section" aria-labelledby="ntfy-title">
           <div class="subsection-header"><h3 id="ntfy-title">NTFY DELIVERY</h3><button id="ntfy-test" class="button button-ghost button-small admin-only" type="button" disabled>TEST PUSH</button></div>
           <p id="ntfy-status" class="integration-status mono">Checking configuration…</p>
+        </section>
+        <section class="notification-section" aria-labelledby="webhook-title">
+          <div class="subsection-header"><h3 id="webhook-title">WEBHOOK DELIVERY</h3><button id="webhook-test" class="button button-ghost button-small admin-only" type="button" disabled>TEST POST</button></div>
+          <p id="webhook-status" class="integration-status mono">Checking configuration…</p>
+        </section>
+        <section class="notification-section" aria-labelledby="telegram-title">
+          <div class="subsection-header"><h3 id="telegram-title">TELEGRAM DELIVERY</h3><button id="telegram-test" class="button button-ghost button-small admin-only" type="button" disabled>TEST PUSH</button></div>
+          <p id="telegram-status" class="integration-status mono">Checking configuration…</p>
+        </section>
+        <section class="notification-section" aria-labelledby="discord-title">
+          <div class="subsection-header"><h3 id="discord-title">DISCORD DELIVERY</h3><button id="discord-test" class="button button-ghost button-small admin-only" type="button" disabled>TEST PUSH</button></div>
+          <p id="discord-status" class="integration-status mono">Checking configuration…</p>
         </section>
       </div>
     </div>
@@ -508,10 +783,32 @@
         <label><span>FOR (SECONDS)</span><input name="forSeconds" type="number" min="0" max="2592000" value="300" required></label>
         <label><span>COOLDOWN (SECONDS)</span><input name="cooldownSeconds" type="number" min="0" max="2592000" value="1800" required></label>
         <label><span>SEVERITY</span><select name="severity"><option value="warning">Warning</option><option value="critical">Critical</option><option value="info">Info</option></select></label>
+        <label class="full"><span>RUNBOOK URL <small>(optional)</small></span><input name="runbookUrl" type="url" maxlength="2048" placeholder="https://wiki.example.net/runbooks/service-alert"></label>
         <label class="check-field"><input name="enabled" type="checkbox" checked><span>RULE ENABLED</span></label>
       </div>
       <p id="alert-rule-error" class="form-error" role="alert" hidden></p>
       <footer><button class="button button-ghost" type="button" data-dialog-close>CANCEL</button><button id="alert-rule-submit" class="button button-primary" type="submit">SAVE RULE</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="maintenance-window-dialog" class="modal" aria-labelledby="maintenance-window-dialog-title">
+    <form id="maintenance-window-form" class="modal-form" autocomplete="off">
+      <header><div><h2 id="maintenance-window-dialog-title">New maintenance window</h2></div><button class="icon-button" type="button" data-dialog-close aria-label="Close maintenance editor">×</button></header>
+      <input name="id" type="hidden">
+      <p class="panel-context">The rule engine still evaluates alerts. Matching notifications are held until this recurring window ends.</p>
+      <div class="form-grid form-grid-rules">
+        <label class="full"><span>WINDOW NAME</span><input name="name" type="text" maxlength="160" required placeholder="e.g. Sunday storage maintenance"></label>
+        <label><span>RESOURCE</span><select name="resourceType"><option value="node">Node</option><option value="host">Host</option><option value="disk">Disk</option><option value="service">Service</option><option value="container">Container</option><option value="backup">Backup</option></select></label>
+        <label><span>TIMEZONE</span><input name="timezone" type="text" maxlength="128" required value="Asia/Ho_Chi_Minh" placeholder="Asia/Ho_Chi_Minh"></label>
+        <label><span>NODE SELECTOR</span><input name="nodeSelector" type="text" maxlength="256" value="*" required></label>
+        <label><span>RESOURCE SELECTOR</span><input name="resourceSelector" type="text" maxlength="256" value="*" required></label>
+        <label><span>START (LOCAL TIME)</span><input name="start" type="time" required value="01:00"></label>
+        <label><span>DURATION (MINUTES)</span><input name="durationMinutes" type="number" min="1" max="1440" required value="60"></label>
+        <fieldset class="weekday-field full"><legend>WEEKDAYS</legend><div><label><input name="weekday" type="checkbox" value="1" checked> MON</label><label><input name="weekday" type="checkbox" value="2" checked> TUE</label><label><input name="weekday" type="checkbox" value="3" checked> WED</label><label><input name="weekday" type="checkbox" value="4" checked> THU</label><label><input name="weekday" type="checkbox" value="5" checked> FRI</label><label><input name="weekday" type="checkbox" value="6"> SAT</label><label><input name="weekday" type="checkbox" value="0"> SUN</label></div></fieldset>
+        <label class="check-field"><input name="enabled" type="checkbox" checked><span>WINDOW ENABLED</span></label>
+      </div>
+      <p id="maintenance-window-error" class="form-error" role="alert" hidden></p>
+      <footer><button class="button button-ghost" type="button" data-dialog-close>CANCEL</button><button id="maintenance-window-submit" class="button button-primary" type="submit">SAVE WINDOW</button></footer>
     </form>
   </dialog>
 
@@ -536,21 +833,167 @@
       <header><div><h2 id="settings-title">Dashboard settings</h2></div><button class="icon-button" type="button" data-dialog-close aria-label="Close settings">×</button></header>
       <section class="settings-section" aria-labelledby="config-transfer-title">
         <div class="subsection-header"><h3 id="config-transfer-title">EXPORT / IMPORT</h3><button id="config-export" class="button button-ghost button-small admin-only" type="button">EXPORT JSON</button></div>
-        <p>Transfers services, alert rules, UI preferences, and node display metadata. Secrets, credentials, metrics, logs, and audit records are never included.</p>
+        <p>Transfers services, alert rules, UI preferences, and node display metadata. Secrets, credentials, metrics, logs, audit records, and local maintenance schedules are never included.</p>
         <label class="file-picker admin-only"><span>CONFIG FILE (MAX 1 MIB)</span><input id="config-file" type="file" accept="application/json,.json"></label>
         <fieldset id="config-mode" class="mode-picker admin-only"><legend>IMPORT MODE</legend><label><input type="radio" name="config-import-mode" value="merge" checked> Merge (recommended)</label><label><input type="radio" name="config-import-mode" value="replace"> Replace existing configuration</label></fieldset>
         <div class="settings-actions admin-only"><button id="config-preview" class="button button-ghost" type="button" disabled>PREVIEW CHANGES</button><button id="config-apply" class="button button-danger" type="button" disabled>APPLY IMPORT</button></div>
         <div id="config-preview-result" class="config-preview" role="status"><span>Select a JSON file to preview an import.</span></div>
       </section>
+      <section class="settings-section" aria-labelledby="workspace-config-title">
+        <div class="subsection-header"><h3 id="workspace-config-title">WORKSPACE SIDEBAR</h3></div>
+        <p>Choose which workspaces appear in the sidebar and their order. Overview is always available.</p>
+        <div id="sidebar-workspaces-list" class="sidebar-workspaces-list"></div>
+        <p id="workspace-config-readonly" class="workspace-config-readonly" hidden>Only administrators can change the workspace layout.</p>
+        <div class="settings-actions"><button id="workspace-config-cancel" class="button button-ghost" type="button">CANCEL</button><button id="workspace-config-apply" class="button button-primary admin-only" type="button">APPLY LAYOUT</button></div>
+      </section>
+      <section class="settings-section" aria-labelledby="overview-config-title">
+        <div class="subsection-header"><h3 id="overview-config-title">OVERVIEW WIDGETS</h3></div>
+        <p>Choose which overview panels are visible and how much space they receive. Needs Attention is always shown.</p>
+        <div id="overview-widgets-list" class="overview-widgets-config-list"></div>
+        <p id="overview-config-readonly" class="workspace-config-readonly" hidden>Overview widget settings are unavailable.</p>
+        <div class="settings-actions"><button id="overview-config-cancel" class="button button-ghost" type="button">CANCEL</button><button id="overview-config-apply" class="button button-primary" type="button">APPLY WIDGETS</button></div>
+      </section>
+      <section class="settings-section" aria-labelledby="launchpad-config-title">
+        <div class="subsection-header"><h3 id="launchpad-config-title">QUICK LAUNCHPAD</h3><button id="launchpad-add" class="button button-ghost button-small admin-only" type="button">+ ADD LINK</button></div>
+        <p>Shared bookmarks for the homelab. Links are limited to HTTP or HTTPS and are never pre-seeded.</p>
+        <div id="launchpad-config-list" class="launchpad-config-list"></div>
+        <p id="launchpad-config-empty" class="workspace-config-readonly">No launchpad links configured.</p>
+        <p id="launchpad-config-readonly" class="workspace-config-readonly" hidden>Only administrators can edit launchpad links.</p>
+      </section>
       <p id="settings-status" class="dialog-status mono" role="status"></p>
+    </div>
+  </dialog>
+
+  <dialog id="keyboard-shortcuts-dialog" class="modal modal-small" aria-labelledby="keyboard-shortcuts-title" aria-describedby="keyboard-shortcuts-description">
+    <div class="modal-form shortcut-dialog">
+      <header><div><h2 id="keyboard-shortcuts-title">Keyboard shortcuts</h2></div><button id="keyboard-shortcuts-close" class="icon-button" type="button" aria-label="Close keyboard shortcuts">×</button></header>
+      <p id="keyboard-shortcuts-description">Shortcuts are disabled while typing in a field, using the terminal, or when another dialog is open.</p>
+      <dl class="shortcut-list">
+        <div><dt><kbd>g</kbd> then <kbd>o</kbd>/<kbd>s</kbd>/<kbd>c</kbd>/<kbd>n</kbd>/<kbd>h</kbd>/<kbd>l</kbd>/<kbd>a</kbd>/<kbd>t</kbd></dt><dd>Overview · Services · Containers · Nodes · History · Logs · Alerts · Topology</dd></div>
+        <div><dt><kbd>/</kbd></dt><dd>Focus search or filter in the current workspace</dd></div>
+        <div><dt><kbd>Ctrl</kbd> + <kbd>`</kbd></dt><dd>Focus terminal workbench</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>Show this list</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>Close the current dialog or menu</dd></div>
+      </dl>
+      <footer><button id="keyboard-shortcuts-dismiss" class="button button-ghost" type="button">CLOSE</button></footer>
+    </div>
+  </dialog>
+
+  <dialog id="help-dialog" class="modal help-dialog" aria-labelledby="help-title">
+    <div class="modal-form help-layout">
+      <header class="help-header">
+        <div><h2 id="help-title">How to use HostDeck</h2><p class="help-sub">What you're looking at and what it needs from you.</p></div>
+        <div class="help-header-actions">
+          <button id="tour-start-btn" class="button button-primary tour-start-btn" type="button" title="Start guided tour">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+            <span>Interactive Tour</span>
+          </button>
+          <button class="icon-button" type="button" data-help-close aria-label="Close help">×</button>
+        </div>
+      </header>
+      <nav class="help-nav" aria-label="Help topics">
+        <button type="button" class="help-nav-item" data-help-target="overview">Overview</button>
+        <button type="button" class="help-nav-item" data-help-target="services">Services</button>
+        <button type="button" class="help-nav-item" data-help-target="containers">Containers</button>
+        <button type="button" class="help-nav-item" data-help-target="nodes">Nodes</button>
+        <button type="button" class="help-nav-item" data-help-target="history">History</button>
+        <button type="button" class="help-nav-item" data-help-target="logs">Logs</button>
+        <button type="button" class="help-nav-item" data-help-target="alerts">Alerts</button>
+        <button type="button" class="help-nav-item" data-help-target="topology">Topology</button>
+        <button type="button" class="help-nav-item" data-help-target="data">How data gets in</button>
+      </nav>
+      <div class="help-body">
+        <section class="help-guide" data-help-workspace="overview" hidden>
+          <h3>Overview</h3>
+          <p>The first screen you land on. It shows health status, resource trends, recent changes, service pulse, launchpad shortcuts, top containers, and storage pools in one place.</p>
+          <p>Everything here is read-only. Use the workspace tabs on the left to take action: register services, open terminals, configure alerts.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="services" hidden>
+          <h3>Services</h3>
+          <p>Services are endpoints you register so HostDeck can watch their health. They are not containers; containers appear automatically.</p>
+          <p>To add one, click <b>+ ADD SERVICE</b> in the panel header. Pick a probe type:</p>
+          <ul class="help-list">
+            <li><b>HTTP / HTTPS</b> - checks a URL responds</li>
+            <li><b>TCP</b> - checks a port accepts connections</li>
+            <li><b>DNS</b> - checks a name resolves</li>
+          </ul>
+          <p>Each service gets an uptime history and feeds the Overview service pulse.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="containers" hidden>
+          <h3>Containers</h3>
+          <p>Containers are discovered automatically from the host's Podman daemon. No registration is needed.</p>
+          <p>From the actions on a container row you can open its <b>Logs</b> or a <b>Container Shell</b>. The shell drops you inside the running container, where you can run commands against the container's filesystem and databases.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="nodes" hidden>
+          <h3>Nodes</h3>
+          <p>If more than one host runs a node agent, switch the monitored node from the selector in the header.</p>
+          <p>Administrators manage enrolled nodes from the node icon in the header.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="history" hidden>
+          <h3>History</h3>
+          <p>Long-term metrics for the selected node: host CPU, RAM, disk, and container stats.</p>
+          <p>Data is stored locally in the dashboard's own SQLite database and rolled up over time. You never query or edit that file.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="logs" hidden>
+          <h3>Logs</h3>
+          <p>The Logs workspace searches retained central logs. It is an <b>opt-in overlay</b>: it needs a Loki backend (<code>LOGS_BACKEND=loki</code> with <code>LOKI_URL</code>) fed by a shipper such as Vector.</p>
+          <p>Without it, the workspace stays disabled. The dashboard keeps its zero-dependency default: no external services required.</p>
+          <p>For live per-container logs with no setup at all, use the terminal's <b>Log Viewer</b> instead.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="alerts" hidden>
+          <h3>Alerts</h3>
+          <p>Alert rules watch service probes and metrics, then notify when a condition fires. Open the alert center from the bell icon in the header.</p>
+          <p>Maintenance windows pause rules during planned work.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="topology" hidden>
+          <h3>Topology</h3>
+          <p>Shows how your services depend on each other and on containers, based on recorded dependency data.</p>
+          <p>Useful for understanding blast radius before changing a service.</p>
+        </section>
+        <section class="help-guide" data-help-workspace="data" hidden>
+          <h3>How data gets in</h3>
+          <p>Containers and their live logs are pulled automatically from the Podman socket by the node agent. No configuration needed.</p>
+          <p>Services are the only thing you register by hand, through <b>+ ADD SERVICE</b>.</p>
+          <p>Historical metrics, alert state, and service probes are kept in the dashboard's own SQLite file.</p>
+          <p>Central log search is an optional Loki + Vector overlay. Everything else runs from the dashboard binary alone.</p>
+        </section>
+      </div>
     </div>
   </dialog>
 
   <div id="context-menu" class="context-menu" role="menu" hidden></div>
   <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+  <div id="overview-widget-popover" class="widget-menu-popover" popover="auto" role="menu" aria-label="Overview widget options">
+    <div id="overview-widget-menu-title" class="widget-menu-title"></div>
+    <div id="overview-widget-menu-size" class="widget-menu-size" role="group" aria-label="Widget size"></div>
+    <button id="overview-widget-menu-hide" class="text-button widget-menu-action" type="button" role="menuitem">HIDE WIDGET</button>
+    <button id="overview-widget-menu-reset" class="text-button widget-menu-action" type="button" role="menuitem">RESET OVERVIEW</button>
+  </div>
   <div id="dashboard-status" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
-  <script src="/lib/chart.umd.min.js"></script>
-  <script type="module" src="/js/app.js"></script>
+  <div id="tour-backdrop" class="tour-backdrop" hidden aria-hidden="true"></div>
+  <div id="tour-highlight" class="tour-highlight" hidden aria-hidden="true"></div>
+  <div id="tour-popover" class="tour-popover" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-desc" hidden>
+    <div class="tour-popover-header">
+      <span id="tour-step-badge" class="tour-badge mono">STEP 1 OF 8</span>
+      <span id="tour-hotkey-badge" class="tour-hotkey mono"></span>
+      <button id="tour-close-btn" class="icon-button tour-close-btn" type="button" aria-label="Exit tour" title="Exit tour (Esc)">×</button>
+    </div>
+    <div class="tour-popover-body">
+      <h3 id="tour-title" class="tour-title"></h3>
+      <p id="tour-desc" class="tour-desc"></p>
+    </div>
+    <div class="tour-popover-footer">
+      <button id="tour-skip-btn" class="text-button tour-skip-btn" type="button">Skip Tour</button>
+      <div class="tour-nav-buttons">
+        <button id="tour-prev-btn" class="button button-ghost" type="button">Back</button>
+        <button id="tour-next-btn" class="button button-primary" type="button">Next</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./lib/chart.umd.min.js"></script>
+  <script src="./js/vendor/dagre.min.js"></script>
+  <script type="module" src="./js/app.js"></script>
 </body>
 </html>

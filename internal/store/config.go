@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -35,19 +36,27 @@ func (s *Store) LoadDashboardConfig(ctx context.Context) (dashboardconfig.Snapsh
 
 func (s *Store) GetDashboardUIPreferences(ctx context.Context) (dashboardconfig.UIPreferences, error) {
 	var preferences dashboardconfig.UIPreferences
+	var hiddenWorkspacesJSON, workspaceOrderJSON, hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON string
 	if err := s.db.QueryRowContext(ctx, `
-		SELECT terminal_height, terminal_collapsed, history_range, default_node_id
+		SELECT terminal_height, terminal_collapsed, history_range, default_node_id,
+			hidden_workspaces_json, workspace_order_json, hidden_overview_widgets_json, overview_widget_sizes_json
 		FROM dashboard_ui_preferences WHERE singleton_id = 1`).Scan(
 		&preferences.TerminalHeight, &preferences.TerminalCollapsed,
 		&preferences.HistoryRange, &preferences.DefaultNodeID,
+		&hiddenWorkspacesJSON, &workspaceOrderJSON, &hiddenOverviewWidgetsJSON, &overviewWidgetSizesJSON,
 	); err != nil {
 		return dashboardconfig.UIPreferences{}, fmt.Errorf("get dashboard UI preferences: %w", err)
 	}
-	return preferences, nil
+	return decodeDashboardUIPreferences(preferences, hiddenWorkspacesJSON, workspaceOrderJSON, hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON)
 }
 
 func (s *Store) UpdateDashboardUIPreferences(ctx context.Context, preferences dashboardconfig.UIPreferences, actor string) (dashboardconfig.UIPreferences, error) {
+	preferences = dashboardconfig.NormalizeUIPreferences(preferences)
 	if err := dashboardconfig.ValidateUIPreferences(preferences); err != nil {
+		return dashboardconfig.UIPreferences{}, err
+	}
+	hiddenWorkspacesJSON, workspaceOrderJSON, hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON, err := encodeDashboardWorkspacePreferences(preferences)
+	if err != nil {
 		return dashboardconfig.UIPreferences{}, err
 	}
 	actor = strings.TrimSpace(actor)
@@ -64,14 +73,18 @@ func (s *Store) UpdateDashboardUIPreferences(ctx context.Context, preferences da
 	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE dashboard_ui_preferences
-		SET terminal_height = ?, terminal_collapsed = ?, history_range = ?, default_node_id = ?
+		SET terminal_height = ?, terminal_collapsed = ?, history_range = ?, default_node_id = ?,
+			 hidden_workspaces_json = ?, workspace_order_json = ?, hidden_overview_widgets_json = ?, overview_widget_sizes_json = ?
 		WHERE singleton_id = 1`, preferences.TerminalHeight, preferences.TerminalCollapsed,
-		preferences.HistoryRange, preferences.DefaultNodeID); err != nil {
+		preferences.HistoryRange, preferences.DefaultNodeID, hiddenWorkspacesJSON, workspaceOrderJSON,
+		hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON); err != nil {
 		return dashboardconfig.UIPreferences{}, fmt.Errorf("update dashboard UI preferences: %w", err)
 	}
 	metadata, _ := json.Marshal(map[string]any{
 		"terminalHeight": preferences.TerminalHeight, "terminalCollapsed": preferences.TerminalCollapsed,
 		"historyRange": preferences.HistoryRange, "defaultNodeId": preferences.DefaultNodeID,
+		"hiddenWorkspaces": preferences.HiddenWorkspaces, "workspaceOrder": preferences.WorkspaceOrder,
+		"hiddenOverviewWidgets": preferences.HiddenOverviewWidgets, "overviewWidgetSizes": preferences.OverviewWidgetSizes,
 	})
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO audit_events(actor, action, target_type, target_id, outcome, metadata_json, created_at)
@@ -105,6 +118,14 @@ func (s *Store) ApplyDashboardConfig(
 	if actor == "" {
 		return errors.New("dashboard config import actor is required")
 	}
+	incoming.UIPreferences = dashboardconfig.NormalizeUIPreferences(incoming.UIPreferences)
+	if err := dashboardconfig.ValidateUIPreferences(incoming.UIPreferences); err != nil {
+		return err
+	}
+	hiddenWorkspacesJSON, workspaceOrderJSON, hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON, err := encodeDashboardWorkspacePreferences(incoming.UIPreferences)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin dashboard config import: %w", err)
@@ -136,6 +157,11 @@ func (s *Store) ApplyDashboardConfig(
 	if err := applyConfigServices(ctx, tx, current.Services, incoming.Services, mode, now); err != nil {
 		return err
 	}
+	if mode == dashboardconfig.ImportReplace || len(incoming.LaunchpadBookmarks) > 0 {
+		if err := replaceConfigBookmarks(ctx, tx, incoming.LaunchpadBookmarks, now); err != nil {
+			return err
+		}
+	}
 	if err := applyConfigAlertRules(ctx, tx, current.AlertRules, incoming.AlertRules, mode, now); err != nil {
 		return err
 	}
@@ -145,13 +171,15 @@ func (s *Store) ApplyDashboardConfig(
 	if err := applyConfigTopologyDependencies(ctx, tx, current.Dependencies, incoming.Dependencies, mode, now); err != nil {
 		return err
 	}
-	if current.UIPreferences != incoming.UIPreferences {
+	if !dashboardconfig.EqualUIPreferences(current.UIPreferences, incoming.UIPreferences) {
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE dashboard_ui_preferences
-			SET terminal_height = ?, terminal_collapsed = ?, history_range = ?, default_node_id = ?
+			SET terminal_height = ?, terminal_collapsed = ?, history_range = ?, default_node_id = ?,
+				 hidden_workspaces_json = ?, workspace_order_json = ?, hidden_overview_widgets_json = ?, overview_widget_sizes_json = ?
 			WHERE singleton_id = 1`, incoming.UIPreferences.TerminalHeight,
 			incoming.UIPreferences.TerminalCollapsed, incoming.UIPreferences.HistoryRange,
-			incoming.UIPreferences.DefaultNodeID); err != nil {
+			incoming.UIPreferences.DefaultNodeID, hiddenWorkspacesJSON, workspaceOrderJSON,
+			hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON); err != nil {
 			return fmt.Errorf("update dashboard UI preferences: %w", err)
 		}
 	}
@@ -185,7 +213,7 @@ func loadDashboardConfigTx(ctx context.Context, tx *sql.Tx) (dashboardconfig.Sna
 		Nodes: make([]nodes.Node, 0),
 	}
 	serviceRows, err := tx.QueryContext(ctx, `
-		SELECT id, name, icon, display_url, probe_url, created_at, updated_at
+		SELECT id, name, icon, display_url, probe_url, category, tags_json, created_at, updated_at
 		FROM services ORDER BY id`)
 	if err != nil {
 		return dashboardconfig.Snapshot{}, fmt.Errorf("load dashboard config services: %w", err)
@@ -250,7 +278,7 @@ func loadDashboardConfigTx(ctx context.Context, tx *sql.Tx) (dashboardconfig.Sna
 
 	ruleRows, err := tx.QueryContext(ctx, `
 		SELECT id, name, resource_type, node_selector, resource_selector, metric, operator,
-			threshold, duration_ms, severity, cooldown_ms, enabled, created_at, updated_at
+			threshold, duration_ms, severity, cooldown_ms, runbook_url, enabled, created_at, updated_at
 		FROM alert_rules ORDER BY id`)
 	if err != nil {
 		return dashboardconfig.Snapshot{}, fmt.Errorf("load dashboard config alert rules: %w", err)
@@ -270,14 +298,22 @@ func loadDashboardConfigTx(ctx context.Context, tx *sql.Tx) (dashboardconfig.Sna
 		return dashboardconfig.Snapshot{}, fmt.Errorf("load dashboard config alert rules: %w", err)
 	}
 
+	var hiddenWorkspacesJSON, workspaceOrderJSON, hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT terminal_height, terminal_collapsed, history_range, default_node_id
+		SELECT terminal_height, terminal_collapsed, history_range, default_node_id,
+			hidden_workspaces_json, workspace_order_json, hidden_overview_widgets_json, overview_widget_sizes_json
 		FROM dashboard_ui_preferences WHERE singleton_id = 1`).Scan(
 		&snapshot.UIPreferences.TerminalHeight, &snapshot.UIPreferences.TerminalCollapsed,
 		&snapshot.UIPreferences.HistoryRange, &snapshot.UIPreferences.DefaultNodeID,
+		&hiddenWorkspacesJSON, &workspaceOrderJSON, &hiddenOverviewWidgetsJSON, &overviewWidgetSizesJSON,
 	); err != nil {
 		return dashboardconfig.Snapshot{}, fmt.Errorf("load dashboard UI preferences: %w", err)
 	}
+	preferences, err := decodeDashboardUIPreferences(snapshot.UIPreferences, hiddenWorkspacesJSON, workspaceOrderJSON, hiddenOverviewWidgetsJSON, overviewWidgetSizesJSON)
+	if err != nil {
+		return dashboardconfig.Snapshot{}, err
+	}
+	snapshot.UIPreferences = preferences
 
 	nodeRows, err := tx.QueryContext(ctx, `
 		SELECT id, display_name, hostname, last_seen_at, created_at, updated_at
@@ -307,7 +343,78 @@ func loadDashboardConfigTx(ctx context.Context, tx *sql.Tx) (dashboardconfig.Sna
 	if err := nodeRows.Err(); err != nil {
 		return dashboardconfig.Snapshot{}, fmt.Errorf("load dashboard config nodes: %w", err)
 	}
+	bookmarkRows, err := tx.QueryContext(ctx, `SELECT id,title,url,icon,tag,sort_order,created_at,updated_at FROM launchpad_bookmarks ORDER BY sort_order,id`)
+	if err != nil {
+		return dashboardconfig.Snapshot{}, fmt.Errorf("load dashboard bookmarks: %w", err)
+	}
+	for bookmarkRows.Next() {
+		var item model.LaunchpadBookmark
+		var created, updated string
+		if err := bookmarkRows.Scan(&item.ID, &item.Title, &item.URL, &item.Icon, &item.Tag, &item.SortOrder, &created, &updated); err != nil {
+			return dashboardconfig.Snapshot{}, err
+		}
+		item.CreatedAt, _ = time.Parse(time.RFC3339Nano, created)
+		item.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
+		snapshot.LaunchpadBookmarks = append(snapshot.LaunchpadBookmarks, item)
+	}
+	bookmarkRows.Close()
+	if err := tx.QueryRowContext(ctx, `SELECT launchpad_revision FROM widget_content_meta WHERE singleton_id=1`).Scan(&snapshot.LaunchpadRevision); err != nil {
+		return dashboardconfig.Snapshot{}, err
+	}
 	return snapshot, nil
+}
+
+func replaceConfigBookmarks(ctx context.Context, tx *sql.Tx, items []model.LaunchpadBookmark, now time.Time) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM launchpad_bookmarks`); err != nil {
+		return err
+	}
+	for i, item := range items {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO launchpad_bookmarks(id,title,url,icon,tag,sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`, item.ID, item.Title, item.URL, item.Icon, item.Tag, i, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE widget_content_meta SET launchpad_revision=launchpad_revision+1 WHERE singleton_id=1`)
+	return err
+}
+
+func encodeDashboardWorkspacePreferences(preferences dashboardconfig.UIPreferences) (string, string, string, string, error) {
+	hidden, err := json.Marshal(preferences.HiddenWorkspaces)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("encode hidden workspace preferences: %w", err)
+	}
+	order, err := json.Marshal(preferences.WorkspaceOrder)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("encode workspace order preferences: %w", err)
+	}
+	hiddenWidgets, err := json.Marshal(preferences.HiddenOverviewWidgets)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("encode hidden overview widget preferences: %w", err)
+	}
+	widgetSizes, err := json.Marshal(preferences.OverviewWidgetSizes)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("encode overview widget sizes: %w", err)
+	}
+	return string(hidden), string(order), string(hiddenWidgets), string(widgetSizes), nil
+}
+
+func decodeDashboardUIPreferences(preferences dashboardconfig.UIPreferences, hiddenJSON, orderJSON, hiddenWidgetsJSON, widgetSizesJSON string) (dashboardconfig.UIPreferences, error) {
+	if err := json.Unmarshal([]byte(hiddenJSON), &preferences.HiddenWorkspaces); err != nil {
+		return dashboardconfig.UIPreferences{}, fmt.Errorf("decode hidden workspace preferences: %w", err)
+	}
+	if err := json.Unmarshal([]byte(orderJSON), &preferences.WorkspaceOrder); err != nil {
+		return dashboardconfig.UIPreferences{}, fmt.Errorf("decode workspace order preferences: %w", err)
+	}
+	if err := json.Unmarshal([]byte(hiddenWidgetsJSON), &preferences.HiddenOverviewWidgets); err != nil {
+		return dashboardconfig.UIPreferences{}, fmt.Errorf("decode hidden overview widget preferences: %w", err)
+	}
+	if err := json.Unmarshal([]byte(widgetSizesJSON), &preferences.OverviewWidgetSizes); err != nil {
+		return dashboardconfig.UIPreferences{}, fmt.Errorf("decode overview widget sizes: %w", err)
+	}
+	preferences = dashboardconfig.NormalizeUIPreferences(preferences)
+	if err := dashboardconfig.ValidateUIPreferences(preferences); err != nil {
+		return dashboardconfig.UIPreferences{}, fmt.Errorf("validate stored dashboard UI preferences: %w", err)
+	}
+	return preferences, nil
 }
 
 func applyConfigServices(
@@ -331,17 +438,17 @@ func applyConfigServices(
 		}
 		if exists {
 			if _, err := tx.ExecContext(ctx, `
-				UPDATE services SET name = ?, icon = ?, display_url = ?, probe_url = ?, updated_at = ?
-				WHERE id = ?`, service.Name, service.Icon, service.DisplayURL, service.ProbeURL,
+				UPDATE services SET name = ?, icon = ?, display_url = ?, probe_url = ?, category = ?, tags_json = ?, updated_at = ?
+				WHERE id = ?`, service.Name, service.Icon, service.DisplayURL, service.ProbeURL, service.Category, encodeTags(service.Tags),
 				now.Format(time.RFC3339Nano), service.ID); err != nil {
 				return fmt.Errorf("update imported service %s: %w", service.ID, err)
 			}
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO services(id, name, icon, display_url, probe_url, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, service.ID, service.Name, service.Icon,
-			service.DisplayURL, service.ProbeURL, now.Format(time.RFC3339Nano),
+			INSERT INTO services(id, name, icon, display_url, probe_url, category, tags_json, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, service.ID, service.Name, service.Icon,
+			service.DisplayURL, service.ProbeURL, service.Category, encodeTags(service.Tags), now.Format(time.RFC3339Nano),
 			now.Format(time.RFC3339Nano)); err != nil {
 			return fmt.Errorf("insert imported service %s: %w", service.ID, err)
 		}
@@ -382,10 +489,10 @@ func applyConfigAlertRules(
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE alert_rules SET name = ?, resource_type = ?, node_selector = ?,
 					resource_selector = ?, metric = ?, operator = ?, threshold = ?, duration_ms = ?,
-					severity = ?, cooldown_ms = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+					severity = ?, cooldown_ms = ?, runbook_url = ?, enabled = ?, updated_at = ? WHERE id = ?`,
 				rule.Name, rule.ResourceType, rule.NodeSelector, rule.ResourceSelector,
 				rule.Metric, rule.Operator, rule.Threshold, rule.For.Milliseconds(),
-				rule.Severity, rule.Cooldown.Milliseconds(), rule.Enabled,
+				rule.Severity, rule.Cooldown.Milliseconds(), rule.RunbookURL, rule.Enabled,
 				formatAlertTime(now), rule.ID); err != nil {
 				return fmt.Errorf("update imported alert rule %s: %w", rule.ID, err)
 			}
@@ -397,11 +504,11 @@ func applyConfigAlertRules(
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO alert_rules (
 				id, name, resource_type, node_selector, resource_selector, metric, operator,
-				threshold, duration_ms, severity, cooldown_ms, enabled, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				threshold, duration_ms, severity, cooldown_ms, runbook_url, enabled, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			rule.ID, rule.Name, rule.ResourceType, rule.NodeSelector, rule.ResourceSelector,
 			rule.Metric, rule.Operator, rule.Threshold, rule.For.Milliseconds(), rule.Severity,
-			rule.Cooldown.Milliseconds(), rule.Enabled, formatAlertTime(now), formatAlertTime(now)); err != nil {
+			rule.Cooldown.Milliseconds(), rule.RunbookURL, rule.Enabled, formatAlertTime(now), formatAlertTime(now)); err != nil {
 			return fmt.Errorf("insert imported alert rule %s: %w", rule.ID, err)
 		}
 	}
@@ -614,7 +721,7 @@ func applyConfigNodeMetadata(
 
 func sameServiceDefinition(left, right model.Service) bool {
 	return left.ID == right.ID && left.Name == right.Name && left.Icon == right.Icon &&
-		left.DisplayURL == right.DisplayURL && left.ProbeURL == right.ProbeURL
+		left.DisplayURL == right.DisplayURL && left.ProbeURL == right.ProbeURL && left.Category == right.Category && reflect.DeepEqual(left.Tags, right.Tags)
 }
 
 func sameAlertRuleDefinition(left, right alerts.AlertRule) bool {
@@ -622,5 +729,5 @@ func sameAlertRuleDefinition(left, right alerts.AlertRule) bool {
 		left.NodeSelector == right.NodeSelector && left.ResourceSelector == right.ResourceSelector &&
 		left.Metric == right.Metric && left.Operator == right.Operator && left.Threshold == right.Threshold &&
 		left.For == right.For && left.Severity == right.Severity && left.Cooldown == right.Cooldown &&
-		left.Enabled == right.Enabled
+		left.RunbookURL == right.RunbookURL && left.Enabled == right.Enabled
 }

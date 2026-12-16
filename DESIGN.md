@@ -8,13 +8,19 @@ next action.  The interface is dense where data is useful and quiet elsewhere.
 
 ## Visual system
 
-- Use the graphite surface palette and amber interaction accent defined in
-  `static/css/tokens.css`. Green, yellow, and red are reserved for operational
-  status only.
-- Use the sans face for names and explanatory copy. Use the monospace face for
-  telemetry, timestamps, identifiers, command output, and compact controls.
-- Keep the workspace rail, plain panels, divider-led lists, and real tables.
-  On narrow screens, tables may become labelled rows.
+- Use the ThinkAI Studio Obsidian monochromatic palette (`#010103` canvas,
+  `#050609` deep shell, `#090b10` panels, `#10141d` raised surfaces), alpha
+  hairline borders, and Venice Blue (`#2985b8` / `#38bdf8`) interaction accent
+  defined in `static/css/tokens.css`. Green (`#4ade80`), yellow, and red are
+  reserved for operational status only.
+- Default to ThinkAI Obsidian Dark Mode; keep the Archival Paper Blueprint light
+  theme (`.theme-light`) aligned to the same Venice Blue hierarchy when toggled.
+- Use self-hosted `Inter` for names and explanatory copy. Use `JetBrains Mono`
+  with tabular numerals and slashed zeros (`tnum`, `zero`) for telemetry,
+  timestamps, identifiers, command output, and compact controls.
+- Keep the workspace rail, Obsidian panels with a 1px top-inset specular
+  highlight, divider-led lists, and real tables. On narrow screens, tables may
+  become labelled rows; desktop service rows keep square `0px` corners.
 - Preserve the single inline-SVG stroke family used by the app. Icons must have
   an accessible label or adjacent text when they trigger an action.
 
@@ -33,8 +39,10 @@ next action.  The interface is dense where data is useful and quiet elsewhere.
 
 - No emoji as product icons, no service-icon picker, and no decorative empty
   state glyphs.
-- No gradients, neon/glow, glass blur, floating decoration, fake browser or
-  terminal chrome, decorative shadows, or hover lift.
+- No neon gradients, `backdrop-filter` glass blur, floating decoration, fake
+  browser or terminal chrome, heavy drop shadows, or hover lift. Subtle 1px
+  top-inset specular rims on elevated panels and micro LED glow on live status
+  dots are permitted where defined in `static/css/tokens.css`.
 - Do not nest decorative cards. Prefer one panel with rows and dividers; reserve
   a separate container for a genuinely independent task.
 - Do not use a badge when inline status text, a dot, or a count communicates the

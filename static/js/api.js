@@ -70,6 +70,22 @@ export class DashboardApi {
     return this.request(`/api/services/${encodeURIComponent(id)}`, { method: "PATCH", mutation: true, body: service });
   }
 
+  getLaunchpad(signal) {
+    return this.request("/api/v1/widgets/launchpad", { signal });
+  }
+
+  updateLaunchpad(items, revision) {
+    return this.request("/api/v1/widgets/launchpad", { method: "PUT", mutation: true, body: { items, revision } });
+  }
+
+  getOperatorNote(signal) {
+    return this.request("/api/v1/widgets/operator-note", { signal });
+  }
+
+  updateOperatorNote(text, revision) {
+    return this.request("/api/v1/widgets/operator-note", { method: "PUT", mutation: true, body: { text, revision } });
+  }
+
   deleteService(id) {
     return this.request(`/api/services/${encodeURIComponent(id)}`, { method: "DELETE", mutation: true });
   }
@@ -84,6 +100,19 @@ export class DashboardApi {
 
   cancelTerminalSession(id) {
     return this.request(`/api/v1/terminal/sessions/${encodeURIComponent(id)}`, { method: "DELETE", mutation: true });
+  }
+
+  restartContainer(id, nodeId = "local") {
+    return this.request(`/api/v1/containers/${encodeURIComponent(id)}/restart`, { method: "POST", mutation: true, body: { nodeId } });
+  }
+
+  stopContainer(id, nodeId = "local") {
+    return this.request(`/api/v1/containers/${encodeURIComponent(id)}/stop`, { method: "POST", mutation: true, body: { nodeId } });
+  }
+
+  inspectContainer(id, nodeId = "local", signal) {
+    const query = new URLSearchParams({ nodeId });
+    return this.request(`/api/v1/containers/${encodeURIComponent(id)}/inspect?${query}`, { signal });
   }
 
   listNodes(signal) {
@@ -116,6 +145,22 @@ export class DashboardApi {
   historyResources(node, signal) {
     const query = new URLSearchParams({ node: node || "local" });
     return this.request(`/api/v1/history/resources?${query}`, { signal });
+  }
+
+  logsStatus(signal) {
+    return this.request("/api/v1/logs/status", { signal });
+  }
+
+  queryLogs({ node = "local", from = "", to = "", service = "", container = "", level = "", q = "", regex = false, limit = 200, signal } = {}) {
+    const query = new URLSearchParams({ node, limit: String(limit) });
+    if (from) query.set("from", from);
+    if (to) query.set("to", to);
+    if (service) query.set("service", service);
+    if (container) query.set("container", container);
+    if (level) query.set("level", level);
+    if (q) query.set("q", q);
+    if (regex) query.set("regex", "true");
+    return this.request(`/api/v1/logs/query?${query}`, { signal });
   }
 
   listSLOs({ node = "local", window = 30, signal } = {}) {
@@ -177,6 +222,22 @@ export class DashboardApi {
     return this.request(`/api/v1/alert-rules/${encodeURIComponent(id)}`, { method: "DELETE", mutation: true });
   }
 
+  listMaintenanceWindows(signal) {
+    return this.request("/api/v1/maintenance-windows", { signal });
+  }
+
+  createMaintenanceWindow(window) {
+    return this.request("/api/v1/maintenance-windows", { method: "POST", mutation: true, body: window });
+  }
+
+  updateMaintenanceWindow(id, window) {
+    return this.request(`/api/v1/maintenance-windows/${encodeURIComponent(id)}`, { method: "PATCH", mutation: true, body: window });
+  }
+
+  deleteMaintenanceWindow(id) {
+    return this.request(`/api/v1/maintenance-windows/${encodeURIComponent(id)}`, { method: "DELETE", mutation: true });
+  }
+
   listAlerts({ node = "", active = true, limit = 100, signal } = {}) {
     const query = new URLSearchParams({ active: String(active), limit: String(limit) });
     if (node) query.set("node", node);
@@ -203,6 +264,30 @@ export class DashboardApi {
 
   testNtfy() {
     return this.request("/api/v1/notifications/ntfy/test", { method: "POST", mutation: true, body: {} });
+  }
+
+  webhookStatus(signal) {
+    return this.request("/api/v1/notifications/webhook", { signal });
+  }
+
+  testWebhook() {
+    return this.request("/api/v1/notifications/webhook/test", { method: "POST", mutation: true, body: {} });
+  }
+
+  telegramStatus(signal) {
+    return this.request("/api/v1/notifications/telegram", { signal });
+  }
+
+  testTelegram() {
+    return this.request("/api/v1/notifications/telegram/test", { method: "POST", mutation: true, body: {} });
+  }
+
+  discordStatus(signal) {
+    return this.request("/api/v1/notifications/discord", { signal });
+  }
+
+  testDiscord() {
+    return this.request("/api/v1/notifications/discord/test", { method: "POST", mutation: true, body: {} });
   }
 
   exportDashboardConfig(signal) {

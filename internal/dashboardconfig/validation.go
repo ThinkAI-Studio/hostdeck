@@ -3,6 +3,7 @@ package dashboardconfig
 import (
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -22,6 +23,10 @@ const (
 	maxNodes  = 4
 	maxRuleMS = int64((30 * 24 * time.Hour) / time.Millisecond)
 )
+
+var validLaunchpadIcons = map[string]struct{}{
+	"link": {}, "server": {}, "storage": {}, "network": {},
+}
 
 var allowedHistoryRanges = map[string]struct{}{
 	"1h": {}, "6h": {}, "24h": {}, "7d": {}, "30d": {}, "90d": {},
@@ -72,6 +77,33 @@ func validateDocument(document Document) error {
 	if len(document.SLOPolicies) > maxServices {
 		return invalid("sloPolicies", fmt.Sprintf("must contain at most %d entries", maxServices))
 	}
+	if len(document.LaunchpadBookmarks) > 24 {
+		return invalid("launchpadBookmarks", "must contain at most 24 entries")
+	}
+	bookmarkIDs := make(map[string]struct{}, len(document.LaunchpadBookmarks))
+	for index, bookmark := range document.LaunchpadBookmarks {
+		path := fmt.Sprintf("launchpadBookmarks[%d]", index)
+		if !validID(bookmark.ID, 128) {
+			return invalid(path+".id", "must be a non-empty identifier of at most 128 bytes")
+		}
+		if _, duplicate := bookmarkIDs[bookmark.ID]; duplicate {
+			return invalid(path+".id", "duplicate bookmark id")
+		}
+		bookmarkIDs[bookmark.ID] = struct{}{}
+		if bookmark.Title != strings.TrimSpace(bookmark.Title) || utf8.RuneCountInString(bookmark.Title) < 1 || utf8.RuneCountInString(bookmark.Title) > 80 || strings.ContainsAny(bookmark.Title, "\x00\r\n") {
+			return invalid(path+".title", "must be trimmed, single-line, and at most 80 characters")
+		}
+		if bookmark.Tag != strings.TrimSpace(bookmark.Tag) || utf8.RuneCountInString(bookmark.Tag) > 16 || strings.ContainsAny(bookmark.Tag, "\x00\r\n") {
+			return invalid(path+".tag", "must be trimmed, single-line, and at most 16 characters")
+		}
+		parsedURL, parseErr := url.ParseRequestURI(bookmark.URL)
+		if parseErr != nil || parsedURL.Host == "" || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+			return invalid(path+".url", "must use HTTP or HTTPS")
+		}
+		if _, allowed := validLaunchpadIcons[bookmark.Icon]; !allowed {
+			return invalid(path+".icon", "must be one of link, server, storage, or network")
+		}
+	}
 
 	serviceIDs := make(map[string]struct{}, len(document.Services))
 	for index, service := range document.Services {
@@ -91,7 +123,7 @@ func validateDocument(document Document) error {
 		}
 		if err := services.ValidateInput(model.ServiceInput{
 			Name: service.Name, Icon: service.Icon,
-			DisplayURL: service.DisplayURL, ProbeURL: service.ProbeURL,
+			DisplayURL: service.DisplayURL, ProbeURL: service.ProbeURL, Category: service.Category, Tags: service.Tags,
 		}); err != nil {
 			return invalid(path, err.Error())
 		}
@@ -203,6 +235,80 @@ func validateUIPreferences(preferences UIPreferences) error {
 	}
 	if !validID(preferences.DefaultNodeID, 128) {
 		return invalid("uiPreferences.defaultNodeId", "must be a non-empty identifier of at most 128 bytes")
+	}
+	validWorkspaces := make(map[string]struct{}, len(canonicalWorkspaceOrder))
+	for _, workspace := range canonicalWorkspaceOrder {
+		validWorkspaces[workspace] = struct{}{}
+	}
+	if preferences.HiddenWorkspaces != nil {
+		hidden := make(map[string]struct{}, len(preferences.HiddenWorkspaces))
+		for index, workspace := range preferences.HiddenWorkspaces {
+			if _, ok := validWorkspaces[workspace]; !ok {
+				return invalid(fmt.Sprintf("uiPreferences.hiddenWorkspaces[%d]", index), "must be a valid workspace id")
+			}
+			if workspace == WorkspaceOverview {
+				return invalid(fmt.Sprintf("uiPreferences.hiddenWorkspaces[%d]", index), "overview cannot be hidden")
+			}
+			if _, duplicate := hidden[workspace]; duplicate {
+				return invalid(fmt.Sprintf("uiPreferences.hiddenWorkspaces[%d]", index), "duplicate workspace id")
+			}
+			hidden[workspace] = struct{}{}
+		}
+	}
+	if preferences.WorkspaceOrder != nil {
+		if len(preferences.WorkspaceOrder) != len(canonicalWorkspaceOrder) {
+			return invalid("uiPreferences.workspaceOrder", "must include every workspace exactly once")
+		}
+		ordered := make(map[string]struct{}, len(preferences.WorkspaceOrder))
+		for index, workspace := range preferences.WorkspaceOrder {
+			if _, ok := validWorkspaces[workspace]; !ok {
+				return invalid(fmt.Sprintf("uiPreferences.workspaceOrder[%d]", index), "must be a valid workspace id")
+			}
+			if _, duplicate := ordered[workspace]; duplicate {
+				return invalid(fmt.Sprintf("uiPreferences.workspaceOrder[%d]", index), "duplicate workspace id")
+			}
+			ordered[workspace] = struct{}{}
+		}
+	}
+	validWidgets := make(map[string]struct{}, len(canonicalOverviewWidgetOrder))
+	for _, widget := range canonicalOverviewWidgetOrder {
+		validWidgets[widget] = struct{}{}
+	}
+	if preferences.HiddenOverviewWidgets != nil {
+		hidden := make(map[string]struct{}, len(preferences.HiddenOverviewWidgets))
+		for index, widget := range preferences.HiddenOverviewWidgets {
+			if _, ok := validWidgets[widget]; !ok {
+				return invalid(fmt.Sprintf("uiPreferences.hiddenOverviewWidgets[%d]", index), "must be a valid overview widget id")
+			}
+			if widget == OverviewWidgetAttention {
+				return invalid(fmt.Sprintf("uiPreferences.hiddenOverviewWidgets[%d]", index), "overview attention cannot be hidden")
+			}
+			if _, duplicate := hidden[widget]; duplicate {
+				return invalid(fmt.Sprintf("uiPreferences.hiddenOverviewWidgets[%d]", index), "duplicate overview widget id")
+			}
+			hidden[widget] = struct{}{}
+		}
+	}
+	if preferences.OverviewWidgetSizes != nil {
+		if len(preferences.OverviewWidgetSizes) != len(canonicalOverviewWidgetOrder) {
+			return invalid("uiPreferences.overviewWidgetSizes", "must define a size for every overview widget")
+		}
+		for _, widget := range canonicalOverviewWidgetOrder {
+			size, ok := preferences.OverviewWidgetSizes[widget]
+			if !ok {
+				return invalid("uiPreferences.overviewWidgetSizes", "must define a size for every overview widget")
+			}
+			switch size {
+			case OverviewWidgetSizeSmall, OverviewWidgetSizeMedium, OverviewWidgetSizeFull:
+			default:
+				return invalid("uiPreferences.overviewWidgetSizes."+widget, "must be small, medium, or full")
+			}
+		}
+		for widget := range preferences.OverviewWidgetSizes {
+			if _, ok := validWidgets[widget]; !ok {
+				return invalid("uiPreferences.overviewWidgetSizes."+widget, "must be a valid overview widget id")
+			}
+		}
 	}
 	return nil
 }
