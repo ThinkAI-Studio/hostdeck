@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build on the runner's architecture, then cross-compile the static Go binaries
 # for the image platform selected by Buildx.
-FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.5 AS build
+FROM --platform=$BUILDPLATFORM docker.io/library/golang:1.26.12 AS build
 
 ARG TARGETOS
 ARG TARGETARCH
