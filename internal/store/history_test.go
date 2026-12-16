@@ -103,7 +103,7 @@ func TestHistoryWriteRollupAndQueries(t *testing.T) {
 	if err := store.RollupHistory(ctx, rollupAt); err != nil {
 		t.Fatal(err)
 	}
-
+	store.now = func() time.Time { return rollupAt }
 	raw, resolution, err := store.QueryHostHistory(ctx, history.Query{
 		From: hour, To: hour.Add(time.Hour), Resolution: history.ResolutionRaw,
 	})
