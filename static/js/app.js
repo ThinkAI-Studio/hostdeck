@@ -4,6 +4,9 @@ import { createContainersController } from "./containers.js";
 import { DemoApi, startDemoFeed } from "./demo.js";
 import { bytes, clamp, number, percent, rate, setProgress, setText, timeAgo, uptime } from "./format.js";
 import { createHistoryController } from "./history.js";
+import { initHelp } from "./help.js";
+import { initTour } from "./tour.js";
+import { createLogsController } from "./logs.js";
 import { createMetricCharts } from "./metrics.js";
 import { createNodesController } from "./nodes.js";
 import { createOperationsController } from "./operations.js";
@@ -12,8 +15,33 @@ import { createServicesController } from "./services.js";
 import { createSettingsController } from "./settings.js";
 import { MetricsStream } from "./socket.js";
 import { createTerminalController } from "./terminal.js";
+import { OVERVIEW_WIDGET_DEFAULT_HIDDEN, OVERVIEW_WIDGET_DEFAULT_SIZES, OVERVIEW_WIDGET_ORDER, normalizeOverviewPreferences } from "./widget-catalog.js";
 
-const demo = new URLSearchParams(window.location.search).get("demo") === "1";
+const urlParams = new URLSearchParams(window.location.search);
+const demo = urlParams.get("demo") === "1";
+const isStatusMode = urlParams.get("mode") === "status" || window.location.pathname.endsWith("/status");
+if (isStatusMode) {
+  document.body.dataset.mode = "status";
+}
+const isRackMode = !isStatusMode && (urlParams.get("mode") === "rack" || urlParams.get("kiosk") === "1" || urlParams.get("kiosk") === "rack2u");
+if (isRackMode) {
+  document.body.dataset.mode = "rack";
+}
+const rackMediaQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-height: 520px) and (min-width: 1200px)") : null;
+function syncRackMedia() {
+  if (isRackMode || !rackMediaQuery) return;
+  if (rackMediaQuery.matches) {
+    document.body.dataset.rackMedia = "true";
+  } else {
+    delete document.body.dataset.rackMedia;
+  }
+}
+if (rackMediaQuery) {
+  syncRackMedia();
+  if (typeof rackMediaQuery.addEventListener === "function") {
+    rackMediaQuery.addEventListener("change", syncRackMedia);
+  }
+}
 const api = demo ? new DemoApi() : new DashboardApi();
 const charts = createMetricCharts();
 let stream = null;
@@ -33,6 +61,7 @@ let lastSessionRenewalAt = 0;
 let preferenceSaveTimer = null;
 let preferenceSavePending = {};
 let sessionAdmin = false;
+let sessionAuthenticated = false;
 let sessionHostShellCapability = false;
 let snapshotPartial = false;
 let snapshotPartialSources = [];
@@ -40,7 +69,19 @@ let latestOverviewData = { system: {}, disks: [], services: [], containers: [], 
 const alertNodes = new Map();
 const WORKSPACE_STORAGE_KEY = "homelab.workspace.active";
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "homelab.sidebar.collapsed";
-const WORKSPACES = new Set(["overview", "services", "containers", "nodes", "history", "alerts", "topology"]);
+const THEME_STORAGE_KEY = "homelab.theme";
+const WORKSPACE_ORDER = ["overview", "services", "containers", "nodes", "history", "logs", "alerts", "topology"];
+const WORKSPACES = new Set(WORKSPACE_ORDER);
+const ROUTE_RANGES = new Set(["1h", "6h", "24h", "7d", "30d", "90d"]);
+const ROUTE_KINDS = new Set(["system", "container", "service"]);
+const ROUTE_STATES = {
+  services: new Set(["all", "attention", "up", "unknown"]),
+  containers: new Set(["all", "attention", "running", "stopped"]),
+  alerts: new Set(["firing"]),
+};
+let routeNodeSelectionReady = false;
+let activeAlertSource = "";
+let workspacePreferences = { workspaceOrder: [...WORKSPACE_ORDER], hiddenWorkspaces: [] };
 const overviewSummary = {
   services: { total: 0, up: 0, down: 0, unknown: 0 },
   containers: { total: 0, running: 0, issue: 0, stopped: 0 },
@@ -55,25 +96,87 @@ const elements = Object.fromEntries([
   "io-write-progress", "alerts-list", "alerts-count", "alerts-empty", "alerts-partial",
   "services-stale", "alerts-card", "overview-health", "overview-health-detail",
   "overview-connection", "overview-updated", "overview-services", "overview-services-detail",
-  "overview-containers", "overview-containers-detail", "dashboard-status",
+  "overview-containers", "overview-containers-detail", "overview-attention-total", "overview-attention-detail", "dashboard-status",
   "snapshot-partial",
 ].map((id) => [id, document.getElementById(id)]));
 
 function toast(message, level = "info") {
   const region = document.getElementById("toast-region");
+  if (!region) return;
+
+  const icons = {
+    error: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+    success: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="9 11 12 14 22 4"/></svg>`,
+    warning: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    info: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+  };
+
   const item = document.createElement("div");
   item.className = "toast";
   item.dataset.level = level;
-  item.textContent = String(message);
+  item.setAttribute("role", level === "error" ? "alert" : "status");
+
+  const icon = document.createElement("span");
+  icon.className = "toast-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = icons[level] || icons.info;
+
+  const content = document.createElement("span");
+  content.className = "toast-message";
+  content.textContent = String(message);
+
+  const dismiss = document.createElement("button");
+  dismiss.type = "button";
+  dismiss.className = "toast-dismiss";
+  dismiss.setAttribute("aria-label", "Dismiss notification");
+  dismiss.setAttribute("title", "Dismiss");
+  dismiss.textContent = "×";
+
+  item.append(icon, content, dismiss);
   region.append(item);
-  window.setTimeout(() => item.remove(), 4500);
+
+  let timer = null;
+  const dismissToast = () => {
+    if (item.classList.contains("is-leaving")) return;
+    item.classList.add("is-leaving");
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    setTimeout(() => {
+      item.remove();
+    }, 220);
+  };
+
+  dismiss.onclick = (e) => {
+    e.stopPropagation();
+    dismissToast();
+  };
+
+  timer = setTimeout(dismissToast, 3500);
+
+  item.onmouseenter = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  item.onmouseleave = () => {
+    if (!timer && !item.classList.contains("is-leaving")) {
+      timer = setTimeout(dismissToast, 2000);
+    }
+  };
 }
+
+window.toast = toast;
+window.addEventListener("homelab:toast", (e) => toast(e.detail?.message, e.detail?.level));
 
 function setStateText(element, value) { setText(element, value, true); }
 function setMetricText(element, value) { setText(element, value, false); }
 
 const terminal = createTerminalController({ api, demo, toast });
-const containersController = createContainersController({ terminal, toast });
+const containersController = createContainersController({ terminal, api, toast, onLifecycle: () => refreshSnapshot() });
 const servicesController = createServicesController({
   api,
   toast,
@@ -82,6 +185,7 @@ const servicesController = createServicesController({
     latestOverviewData = { ...latestOverviewData, services };
     overviewSummary.services = summary;
     if (selectedNodeId === "local") historyController.setResources(latestSelectedContainers, latestServices);
+    logsController.setResources(latestSelectedContainers, latestServices);
     updateOverview();
   },
 });
@@ -92,11 +196,14 @@ const historyController = createHistoryController({
   toast,
   onRangeChange: (range, shouldRefresh) => operationsController?.setTimelineRange(range, shouldRefresh),
 });
+const logsController = createLogsController({ api, demo, toast });
 const overviewController = createOverviewController({
   api,
+  demo,
   toast,
-  onOpenAlerts: () => document.querySelector("[data-workspace='alerts']")?.click(),
+  onNavigate: (route) => navigateTo(route),
   onOpenContainerTerminal: (container, mode, invoker) => containersController.open(container, mode, invoker),
+  onWidgetPreferences: applyOverviewWidgetIntent,
 });
 const alertsController = createAlertsController({ api, demo, toast });
 const nodesController = createNodesController({
@@ -121,6 +228,32 @@ const settingsController = createSettingsController({
     await hydratePreferences();
     await Promise.allSettled([refreshSnapshot(), alertsController.refresh()]);
   },
+  onWorkspacePreferencesApplied: async (next) => {
+    if (demo) {
+      storeValue("homelab.demo.workspace-preferences", JSON.stringify(next));
+      applyWorkspacePreferences(next);
+      return workspacePreferences;
+    }
+    const updated = await api.updatePreferences(next);
+    applyWorkspacePreferences(updated);
+    return workspacePreferences;
+  },
+  onOverviewPreferencesApplied: async (next) => {
+    if (!sessionAuthenticated) throw new Error("Sign in to save overview widget preferences.");
+    const update = {
+      hiddenOverviewWidgets: next.hiddenOverviewWidgets,
+      overviewWidgetSizes: next.overviewWidgetSizes,
+    };
+    if (demo) {
+      const merged = { ...workspacePreferences, ...update };
+      storeValue("homelab.demo.workspace-preferences", JSON.stringify(merged));
+      applyWorkspacePreferences(merged);
+      return workspacePreferences;
+    }
+    const updated = await api.updatePreferences(update);
+    applyWorkspacePreferences(updated);
+    return workspacePreferences;
+  },
 });
 
 function storageValue(key) {
@@ -129,6 +262,156 @@ function storageValue(key) {
 
 function storeValue(key, value) {
   try { localStorage.setItem(key, value); } catch { /* Storage is optional. */ }
+}
+
+function normalizeWorkspacePreferences(preferences = {}) {
+  const seen = new Set();
+  const order = [];
+  for (const workspace of Array.isArray(preferences.workspaceOrder) ? preferences.workspaceOrder : []) {
+    if (!WORKSPACES.has(workspace) || seen.has(workspace)) continue;
+    seen.add(workspace);
+    order.push(workspace);
+  }
+  for (const workspace of WORKSPACE_ORDER) if (!seen.has(workspace)) order.push(workspace);
+  const hidden = [...new Set(Array.isArray(preferences.hiddenWorkspaces) ? preferences.hiddenWorkspaces : [])]
+    .filter((workspace) => workspace !== "overview" && WORKSPACES.has(workspace));
+  const overview = normalizeOverviewPreferences(preferences);
+  return { workspaceOrder: order, hiddenWorkspaces: hidden, ...overview };
+}
+
+function themeName() {
+  return document.documentElement.classList.contains("theme-light") ? "light" : "dark";
+}
+
+function preferredTheme() {
+  const saved = storageValue(THEME_STORAGE_KEY);
+  return saved === "light" || saved === "dark" ? saved : themeName();
+}
+
+function applyTheme(next, { persist = false } = {}) {
+  const theme = next === "light" ? "light" : "dark";
+  document.documentElement.classList.toggle("theme-light", theme === "light");
+  document.documentElement.classList.toggle("theme-dark", theme === "dark");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "light" ? "#f4f5f7" : "#010103");
+  const toggle = document.getElementById("theme-toggle");
+  if (toggle) {
+    const toLight = theme === "dark";
+    toggle.setAttribute("aria-pressed", String(theme === "light"));
+    toggle.setAttribute("aria-label", toLight ? "Switch to light theme" : "Switch to dark theme");
+    toggle.title = toLight ? "Switch to light theme" : "Switch to dark theme";
+  }
+  if (persist) storeValue(THEME_STORAGE_KEY, theme);
+  charts.updateTheme?.();
+  overviewController.updateTheme?.();
+  historyController.updateTheme?.();
+  terminal.updateTheme?.();
+}
+
+function applyWorkspacePreferences(preferences) {
+  workspacePreferences = normalizeWorkspacePreferences(preferences);
+  overviewController.applyPreferences(workspacePreferences);
+  workspaceNavigation?.applyPreferences(workspacePreferences);
+  settingsController.setWorkspacePreferences(workspacePreferences);
+  const visibleRoute = normalizeRoute(currentRoute);
+  if (visibleRoute.workspace !== currentRoute.workspace) workspaceNavigation?.navigate(visibleRoute, { replace: true, focus: false });
+  return workspacePreferences;
+}
+
+async function applyOverviewWidgetIntent(intent = {}) {
+  const previous = workspacePreferences;
+  const next = {
+    ...previous,
+    hiddenOverviewWidgets: [...previous.hiddenOverviewWidgets],
+    overviewWidgetSizes: { ...previous.overviewWidgetSizes },
+  };
+  if (intent.reset) {
+    next.hiddenOverviewWidgets = [...OVERVIEW_WIDGET_DEFAULT_HIDDEN];
+    next.overviewWidgetSizes = { ...OVERVIEW_WIDGET_DEFAULT_SIZES };
+  } else if (OVERVIEW_WIDGET_ORDER.includes(intent.widgetID)) {
+    if (intent.hidden && intent.widgetID !== "overview-attention") next.hiddenOverviewWidgets.push(intent.widgetID);
+    if (intent.hidden === false) next.hiddenOverviewWidgets = next.hiddenOverviewWidgets.filter((id) => id !== intent.widgetID);
+    if (["small", "medium", "full"].includes(intent.size)) next.overviewWidgetSizes[intent.widgetID] = intent.size;
+  }
+  applyWorkspacePreferences(next);
+  try {
+    if (!sessionAuthenticated) throw new Error("Sign in to save overview widget preferences.");
+    const update = { hiddenOverviewWidgets: next.hiddenOverviewWidgets, overviewWidgetSizes: next.overviewWidgetSizes };
+    if (demo) {
+      const merged = { ...workspacePreferences, ...update };
+      storeValue("homelab.demo.workspace-preferences", JSON.stringify(merged));
+      applyWorkspacePreferences(merged);
+      return workspacePreferences;
+    }
+    const updated = await api.updatePreferences(update);
+    applyWorkspacePreferences(updated);
+    return workspacePreferences;
+  } catch (error) {
+    applyWorkspacePreferences(previous);
+    throw error;
+  }
+}
+
+function safeRouteValue(value, maxLength = 160) {
+  return String(value || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, maxLength);
+}
+
+function normalizeRoute(route = {}) {
+  const requestedWorkspace = WORKSPACES.has(route.workspace) ? route.workspace : "overview";
+  const workspace = workspacePreferences.hiddenWorkspaces.includes(requestedWorkspace) ? "overview" : requestedWorkspace;
+  const normalized = { workspace };
+  const state = safeRouteValue(route.state, 24).toLowerCase();
+  if (ROUTE_STATES[workspace]?.has(state)) normalized.state = state;
+  const query = safeRouteValue(route.query ?? route.q);
+  if (["services", "containers"].includes(workspace) && query) normalized.query = query;
+  const node = safeRouteValue(route.node, 128);
+  if (node && /^[A-Za-z0-9_.:-]+$/.test(node) && ["overview", "containers", "nodes", "history", "logs", "alerts", "topology"].includes(workspace)) normalized.node = node;
+  const range = safeRouteValue(route.range, 8).toLowerCase();
+  if (workspace === "history" && ROUTE_RANGES.has(range)) normalized.range = range;
+  const kind = safeRouteValue(route.kind, 16).toLowerCase();
+  if (workspace === "history" && ROUTE_KINDS.has(kind)) normalized.kind = kind;
+  const resource = safeRouteValue(route.resource, 200);
+  if (workspace === "history" && resource && ["container", "service"].includes(normalized.kind)) normalized.resource = resource;
+  const source = safeRouteValue(route.source, 200);
+  if (workspace === "alerts" && source) normalized.source = source;
+  return normalized;
+}
+
+function routeFromLocation() {
+  const raw = window.location.hash.replace(/^#/, "");
+  if (!raw) return normalizeRoute({ workspace: storageValue(WORKSPACE_STORAGE_KEY) || "overview" });
+  const separator = raw.indexOf("?");
+  let workspace = "overview";
+  try { workspace = decodeURIComponent(separator >= 0 ? raw.slice(0, separator) : raw); } catch { /* Invalid hashes fall back to Overview. */ }
+  const query = new URLSearchParams(separator >= 0 ? raw.slice(separator + 1) : "");
+  return normalizeRoute({
+    workspace,
+    state: query.get("state"),
+    query: query.get("q"),
+    node: query.get("node"),
+    range: query.get("range"),
+    kind: query.get("kind"),
+    resource: query.get("resource"),
+    source: query.get("source"),
+  });
+}
+
+function routeHash(route) {
+  const normalized = normalizeRoute(route);
+  const query = new URLSearchParams();
+  if (normalized.state) query.set("state", normalized.state);
+  if (normalized.query) query.set("q", normalized.query);
+  if (normalized.node) query.set("node", normalized.node);
+  if (normalized.range) query.set("range", normalized.range);
+  if (normalized.kind) query.set("kind", normalized.kind);
+  if (normalized.resource) query.set("resource", normalized.resource);
+  if (normalized.source) query.set("source", normalized.source);
+  return `#${encodeURIComponent(normalized.workspace)}${query.size ? `?${query}` : ""}`;
+}
+
+let currentRoute = routeFromLocation();
+
+function navigateTo(route, options) {
+  workspaceNavigation?.navigate(route, options);
 }
 
 function createWorkspaceNavigation() {
@@ -144,11 +427,9 @@ function createWorkspaceNavigation() {
   ].filter(Boolean);
   const workspaceButtons = [...document.querySelectorAll("[data-workspace]")];
   const workspacePanels = [...document.querySelectorAll("[data-workspace-panel]")];
+  const workbenchLabel = sidebar.querySelector(".sidebar-group-label");
   const drawerQuery = window.matchMedia("(max-width: 899px)");
-  const storedWorkspace = storageValue(WORKSPACE_STORAGE_KEY);
-  let activeWorkspace = WORKSPACES.has(storedWorkspace)
-    ? storedWorkspace
-    : "overview";
+  let activeWorkspace = currentRoute.workspace;
   let drawerOpener = null;
 
   function isDrawer() {
@@ -218,10 +499,26 @@ function createWorkspaceNavigation() {
     }
     storeValue(WORKSPACE_STORAGE_KEY, workspace);
     if (workspace === "history") window.requestAnimationFrame(() => historyController.activate());
+    if (workspace === "logs") window.requestAnimationFrame(() => logsController.activate());
     if (workspace === "nodes" || workspace === "topology") window.requestAnimationFrame(() => operationsController.activate(workspace));
     if (workspace === "overview") window.requestAnimationFrame(() => overviewController.activate());
     else overviewController.deactivate();
     if (focus) focusWorkspace(workspace);
+  }
+
+  function applyPreferences(preferences) {
+    const normalized = normalizeWorkspacePreferences(preferences);
+    const hidden = new Set(normalized.hiddenWorkspaces);
+    for (const workspace of normalized.workspaceOrder) {
+      const button = workspaceButtons.find((item) => item.dataset.workspace === workspace);
+      if (!button) continue;
+      sidebar.querySelector(".workspace-nav")?.insertBefore(button, workbenchLabel || null);
+      button.hidden = hidden.has(workspace);
+    }
+    if (hidden.has(activeWorkspace)) {
+      const route = normalizeRoute({ ...currentRoute, workspace: activeWorkspace });
+      navigate(route, { replace: true, focus: false });
+    }
   }
 
   function focusTerminal() {
@@ -239,8 +536,28 @@ function createWorkspaceNavigation() {
       .filter((element) => !element.hidden && element.offsetParent !== null);
   }
 
+  function applyRoute(route, { focus = false, applyNode = routeNodeSelectionReady } = {}) {
+    const normalized = normalizeRoute(route);
+    currentRoute = normalized;
+    if (applyNode && normalized.node && nodesController.selectedNode() !== normalized.node) nodesController.setSelected(normalized.node);
+    selectWorkspace(normalized.workspace, { focus });
+    if (normalized.workspace === "services") servicesController.applyRoute({ state: normalized.state, query: normalized.query });
+    if (normalized.workspace === "containers") containersController.applyRoute({ state: normalized.state, query: normalized.query });
+    if (normalized.workspace === "history") historyController.applyRoute({ ...normalized, refresh: routeNodeSelectionReady });
+    if (normalized.workspace === "alerts") applyAlertRoute(normalized);
+  }
+
+  function navigate(route, { replace = false, focus = true } = {}) {
+    const normalized = normalizeRoute(route);
+    const hash = routeHash(normalized);
+    const method = replace ? "replaceState" : "pushState";
+    window.history[method](null, "", `${window.location.pathname}${window.location.search}${hash}`);
+    lastBrowserRoute = window.location.href;
+    applyRoute(normalized, { focus });
+  }
+
   workspaceButtons.forEach((button) => button.addEventListener("click", () => {
-    selectWorkspace(button.dataset.workspace, { focus: true });
+    navigate({ workspace: button.dataset.workspace }, { focus: true });
     closeDrawer();
   }));
   sidebar.querySelector("[data-sidebar-action='terminal']")?.addEventListener("click", focusTerminal);
@@ -282,11 +599,113 @@ function createWorkspaceNavigation() {
   else drawerQuery.addListener(onDrawerChange);
 
   setCollapsed(storageValue(SIDEBAR_COLLAPSED_STORAGE_KEY) === "true");
+  applyPreferences(workspacePreferences);
   selectWorkspace(activeWorkspace);
   syncDrawerControls();
+
+  return { selectWorkspace, focusTerminal, navigate, applyRoute, applyPreferences };
 }
 
-createWorkspaceNavigation();
+const workspaceNavigation = createWorkspaceNavigation();
+if (window.location.hash !== routeHash(currentRoute)) {
+  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${routeHash(currentRoute)}`);
+}
+workspaceNavigation.applyRoute(currentRoute, { applyNode: false });
+let lastBrowserRoute = window.location.href;
+function restoreBrowserRoute() {
+  if (lastBrowserRoute === window.location.href) return;
+  lastBrowserRoute = window.location.href;
+  const route = routeFromLocation();
+  const normalizedHash = routeHash(route);
+  if (window.location.hash !== normalizedHash) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}${normalizedHash}`);
+  lastBrowserRoute = window.location.href;
+  workspaceNavigation.applyRoute(route, { focus: true });
+}
+window.addEventListener("popstate", restoreBrowserRoute);
+window.addEventListener("hashchange", restoreBrowserRoute);
+
+document.getElementById("overview-attention-kpi")?.addEventListener("click", () => navigateTo({ workspace: "alerts", node: selectedNodeId, state: "firing" }));
+document.getElementById("overview-services-kpi")?.addEventListener("click", () => navigateTo({ workspace: "services", state: "all" }));
+document.getElementById("overview-containers-kpi")?.addEventListener("click", () => navigateTo({ workspace: "containers", node: selectedNodeId, state: "all" }));
+
+function createKeyboardShortcuts() {
+  const dialog = document.getElementById("keyboard-shortcuts-dialog");
+  const closeButtons = [document.getElementById("keyboard-shortcuts-close"), document.getElementById("keyboard-shortcuts-dismiss")];
+  const workspaceByKey = { o: "overview", s: "services", c: "containers", n: "nodes", h: "history", l: "logs", a: "alerts", t: "topology" };
+  let navigationLeadUntil = 0;
+
+  function isTyping(target) {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest("input, textarea, select, [contenteditable='true'], .xterm"));
+  }
+
+  function hasOtherDialogOpen() {
+    return [...document.querySelectorAll("dialog[open]")].some((item) => item !== dialog);
+  }
+
+  function open() {
+    if (!dialog.open) dialog.showModal();
+    window.requestAnimationFrame(() => document.getElementById("keyboard-shortcuts-close")?.focus());
+  }
+
+  for (const button of closeButtons) button?.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
+  document.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.metaKey || event.altKey || isTyping(event.target)) return;
+    if (event.ctrlKey && event.key === "`") {
+      event.preventDefault();
+      workspaceNavigation.focusTerminal();
+      return;
+    }
+    if (event.ctrlKey) return;
+    if (hasOtherDialogOpen()) return;
+    if (event.key === "?") {
+      event.preventDefault();
+      open();
+      return;
+    }
+    if (dialog.open) return;
+    if (event.key === "/") {
+      let handled = false;
+      if (currentRoute.workspace === "services") {
+        servicesController.focusFilter();
+        handled = true;
+      } else if (currentRoute.workspace === "containers") {
+        containersController.focusFilter();
+        handled = true;
+      } else if (currentRoute.workspace === "logs") {
+        const search = document.getElementById("logs-search");
+        if (search) {
+          logsController.focusSearch?.();
+          handled = true;
+        }
+      } else {
+        const target = document.querySelector("[data-workspace-panel]:not([hidden]) [data-workspace-filter]");
+        if (target) {
+          target.focus({ preventScroll: true });
+          handled = true;
+        }
+      }
+      if (handled) event.preventDefault();
+      return;
+    }
+    const key = event.key.toLowerCase();
+    if (key === "g") {
+      event.preventDefault();
+      navigationLeadUntil = Date.now() + 900;
+      return;
+    }
+    if (Date.now() <= navigationLeadUntil && workspaceByKey[key]) {
+      event.preventDefault();
+      navigationLeadUntil = 0;
+      workspaceNavigation.navigate({ workspace: workspaceByKey[key] }, { focus: true });
+      return;
+    }
+    navigationLeadUntil = 0;
+  });
+}
+
+createKeyboardShortcuts();
 
 function setSystemBadge(label, state) {
   const dot = document.createElement("span");
@@ -322,6 +741,19 @@ function updateOverview() {
     partial: snapshotPartial,
     connection: connectionState,
   });
+  
+  // When connection is offline, show UNAVAILABLE instead of 0/0
+  if (connectionState !== "online") {
+    setMetricText(elements["overview-services"], "UNAVAILABLE");
+    setMetricText(elements["overview-services-detail"], "Waiting for connection");
+    setMetricText(elements["overview-containers"], "UNAVAILABLE");
+    setMetricText(elements["overview-containers-detail"], "Waiting for connection");
+    setMetricText(elements["overview-attention-total"], "UNAVAILABLE");
+    setMetricText(elements["overview-attention-detail"], "Connection required");
+    document.getElementById("overview-attention-kpi")?.setAttribute("aria-label", "Open active alerts");
+    return;
+  }
+  
   const monitoredServices = Math.max(0, services.total - services.unknown);
   setMetricText(
     elements["overview-services"],
@@ -336,6 +768,12 @@ function updateOverview() {
     elements["overview-containers-detail"],
     containers.issue ? `${containers.issue} with runtime issues` : containers.stopped ? `${containers.stopped} stopped` : containers.total ? "Podman inventory healthy" : "No containers reported",
   );
+  setMetricText(elements["overview-attention-total"], `${attention.total} ACTIVE`);
+  setMetricText(
+    elements["overview-attention-detail"],
+    attention.critical ? `${attention.critical} critical` : attention.warning ? `${attention.warning} warning${attention.warning === 1 ? "" : "s"}` : "No monitored incidents",
+  );
+  document.getElementById("overview-attention-kpi")?.setAttribute("aria-label", attention.total ? `Open ${attention.total} active monitored incidents` : "Open active alerts");
 
   if (["stale", "offline"].includes(connectionState) && latestCollectedAt) {
     setOverviewHealth("STALE", "degraded", "Last known data is preserved while metrics reconnect");
@@ -471,6 +909,7 @@ function renderSelectedSnapshot(payload, state = "online") {
   overviewSummary.containers = containersController.render(data.containers);
   operationsController.setServices(selectedServices);
   historyController.setResources(data.containers, data.services);
+  logsController.setResources(data.containers, selectedServices);
   renderAlerts(data.alerts);
   setConnectionState(state, { collectedAt: latestCollectedAt });
 }
@@ -523,6 +962,7 @@ function renderUnavailableNode(state) {
   latestSelectedContainers = [];
   latestOverviewData = { system: {}, disks: [], services: latestServices, containers: [], alerts: [] };
   historyController.setResources([], []);
+  logsController.setResources([], latestServices);
   renderAlerts([]);
   updateOverview();
 }
@@ -538,6 +978,7 @@ function selectNode({ id, state }) {
   containersController.setNode(selectedNodeId);
   overviewController.setNode(selectedNodeId, nodeLabel);
   terminal.setNode?.(selectedNodeId, nodeLabel);
+  logsController.setNode(selectedNodeId);
   if (nodeChanged) {
     charts.reset();
     historyController.setNode(selectedNodeId);
@@ -584,7 +1025,7 @@ function renderSystem(system, disks, network) {
   setMetricText(elements["cpu-percent"], percent(cpuUsage, 1));
   const cpuMaximum = cpuUsage > 100 ? Math.max(100, cpuCores * 100, cpuUsage) : 100;
   setProgress(elements["cpu-progress"], cpuUsage, cpuMaximum);
-  const temperatureLabel = Number.isFinite(Number(temperature)) ? `${Number(temperature).toFixed(0)}°C${Number(temperature) > 80 ? " 🔥" : ""}` : "temp n/a";
+  const temperatureLabel = Number.isFinite(Number(temperature)) ? `${Number(temperature).toFixed(0)}°C${Number(temperature) > 80 ? " · HOT" : ""}` : "temp n/a";
   setMetricText(elements["cpu-detail"], `${frequency ? `${frequency.toFixed(0)} MHz` : "freq n/a"} · ${cpuCores || "—"} cores · ${temperatureLabel}`);
 
   const memoryOverLimit = totalMemory > 0 && usedMemory > totalMemory;
@@ -671,6 +1112,28 @@ function compactAlertSource(value) {
   return [node.toUpperCase(), resourceType.toUpperCase(), resource].filter(Boolean).join(" · ");
 }
 
+function applyAlertRoute({ source = "" } = {}) {
+  activeAlertSource = String(source || "").trim().toLowerCase();
+  let visible = 0;
+  for (const node of alertNodes.values()) {
+    const matches = !activeAlertSource || String(node.dataset.source || "").includes(activeAlertSource);
+    node.hidden = !matches;
+    if (matches) visible += 1;
+  }
+  elements["alerts-count"].textContent = String(visible);
+  elements["alerts-empty"].hidden = visible > 0;
+  elements["alerts-card"].dataset.empty = String(visible === 0);
+  const strong = elements["alerts-empty"].querySelector("strong");
+  const detail = elements["alerts-empty"].querySelector("span");
+  if (activeAlertSource && visible === 0) {
+    strong.textContent = "No matching active alerts";
+    detail.textContent = "The selected incident source is not present in the latest snapshot.";
+  } else {
+    strong.textContent = "All clear";
+    detail.textContent = "No active warning or critical alerts.";
+  }
+}
+
 function renderAlerts(alerts) {
   const items = (Array.isArray(alerts) ? alerts : [])
     .map((alert, index) => {
@@ -702,12 +1165,14 @@ function renderAlerts(alerts) {
     node.dataset.level = alert.level;
     node.refs.message.textContent = String(alert.message || "System alert");
     const rawSource = String(alert.source || "").trim();
+    node.dataset.source = rawSource.toLowerCase();
     const source = compactAlertSource(rawSource);
     node.refs.meta.textContent = [source, alert.occurredAt || alert.timestamp ? timeAgo(alert.occurredAt || alert.timestamp) : ""].filter(Boolean).join(" · ");
     node.refs.meta.title = rawSource;
     node.refs.meta.setAttribute("aria-label", rawSource ? `Alert source: ${rawSource}` : "Alert source unavailable");
     elements["alerts-list"].append(node);
   }
+  applyAlertRoute({ source: activeAlertSource });
   return {
     total: items.length,
     critical: items.filter((alert) => alertSeverity(alert.level) === 0).length,
@@ -729,20 +1194,25 @@ function applySession(session = {}) {
   const login = typeof identity === "string" ? identity : identity.login || identity.email || identity.name || session.login || "tailnet user";
   const role = String(session.role || "viewer").toLowerCase();
   const admin = role === "admin";
+  const authenticated = session.authenticated === true || (session.authenticated !== false && Boolean(session.csrfToken) && login !== "unauthenticated");
+  sessionAuthenticated = authenticated;
   sessionAdmin = admin;
   sessionHostShellCapability = session.capabilities?.hostShell === true;
   document.body.classList.toggle("viewer", !admin);
   document.body.classList.toggle("admin", admin);
-  setMetricText(elements["session-user"], login);
-  setMetricText(elements["session-role"], admin ? "ADMIN" : "VIEWER");
+  const providerBadge = identity.provider ? identity.provider.toUpperCase() : (admin ? "ADMIN" : "VIEWER");
+  setMetricText(elements["session-user"], authenticated ? login : "unauthenticated");
+  setMetricText(elements["session-role"], authenticated ? (admin ? "ADMIN" : providerBadge) : "SIGN IN");
   const identityGroup = document.getElementById("session-identity");
-  identityGroup.setAttribute("aria-label", `Signed in as ${login}, role ${admin ? "administrator" : "viewer"}`);
-  identityGroup.title = `${login} · ${admin ? "ADMIN" : "VIEWER"}`;
+  identityGroup.setAttribute("aria-label", authenticated ? `Signed in as ${login}, role ${admin ? "administrator" : "viewer"}` : "Not signed in; sign in to save dashboard preferences");
+  identityGroup.title = authenticated ? `${login} · ${admin ? "ADMIN" : providerBadge}` : "Not signed in";
   servicesController.setAdmin(admin);
   containersController.setAdmin(admin);
   alertsController.setAdmin(admin);
   nodesController.setAdmin(admin);
   settingsController.setAdmin(admin);
+  settingsController.setSession({ authenticated });
+  overviewController.setAuthenticated(authenticated);
   operationsController.setAdmin(admin);
   terminal.setHostShellCapability(sessionHostShellCapability);
   updateOverview();
@@ -769,9 +1239,15 @@ function scheduleSessionRenewal(delay = 1200) {
 }
 
 async function hydratePreferences() {
-  if (demo || typeof api.preferences !== "function") return;
+  if (demo) {
+    try { applyWorkspacePreferences(JSON.parse(storageValue("homelab.demo.workspace-preferences") || "{}")); }
+    catch { applyWorkspacePreferences({}); }
+    return;
+  }
+  if (typeof api.preferences !== "function") return;
   try {
     const preferences = await api.preferences();
+    applyWorkspacePreferences(preferences);
     if (preferences?.historyRange) historyController.setRange(preferences.historyRange, false);
     await nodesController.refresh();
     if (preferences?.defaultNodeId) nodesController.setSelected(preferences.defaultNodeId);
@@ -807,12 +1283,17 @@ function savePreferences(update) {
 
 async function start() {
   elements["demo-badge"].hidden = !demo;
+  applyTheme(preferredTheme());
   try {
 	applySession(await api.session());
 	if (demo) await nodesController.refresh();
 	await hydratePreferences();
+    routeNodeSelectionReady = true;
+    workspaceNavigation.applyRoute(routeFromLocation(), { focus: false, applyNode: true });
   } catch (error) {
     applySession({ role: "viewer", identity: { login: "unauthenticated" } });
+    routeNodeSelectionReady = true;
+    workspaceNavigation.applyRoute(routeFromLocation(), { focus: false, applyNode: true });
     toast(error?.message || "Unable to load the Tailscale session.", "error");
   }
 
@@ -835,6 +1316,7 @@ async function start() {
   stream.start();
 }
 
+document.getElementById("theme-toggle")?.addEventListener("click", () => applyTheme(themeName() === "dark" ? "light" : "dark", { persist: true }));
 document.getElementById("node-selector").addEventListener("change", () => savePreferences({ defaultNodeId: nodesController.selectedNode() }));
 document.querySelectorAll("[data-history-range]").forEach((button) => button.addEventListener("click", () => savePreferences({ historyRange: historyController.range() })));
 document.getElementById("terminal-toggle").addEventListener("click", () => window.setTimeout(() => savePreferences({ terminalCollapsed: document.getElementById("terminal-panel").classList.contains("is-collapsed") }), 0));
@@ -847,6 +1329,15 @@ for (const id of ["terminal-size-compact", "terminal-size-default"]) {
   document.getElementById(id)?.addEventListener("click", () => window.setTimeout(() => savePreferences({ terminalHeight: Math.round(document.getElementById("terminal-body").getBoundingClientRect().height), terminalCollapsed: false }), 0));
 }
 const sessionKeepalive = window.setInterval(() => scheduleSessionRenewal(0), 5 * 60_000);
+initHelp();
+initTour();
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch((error) => {
+      console.warn("PWA shell registration unavailable:", error);
+    });
+  }, { once: true });
+}
 window.addEventListener("beforeunload", () => {
   stream?.stop();
   stopDemoFeed?.();
@@ -854,11 +1345,23 @@ window.addEventListener("beforeunload", () => {
   charts.destroy();
   overviewController.destroy();
   historyController.destroy();
+  logsController.destroy();
   operationsController.destroy();
   nodesController.destroy();
   window.clearInterval(sessionKeepalive);
   window.clearTimeout(sessionRenewalTimer);
   window.clearTimeout(preferenceSaveTimer);
+});
+
+window.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "SWITCH_WORKSPACE") {
+    const ws = event.data.workspace;
+    if (ws === "terminal") {
+      workspaceNavigation.focusTerminal();
+    } else if (WORKSPACES.has(ws)) {
+      workspaceNavigation.selectWorkspace(ws, { replace: false });
+    }
+  }
 });
 
 start();

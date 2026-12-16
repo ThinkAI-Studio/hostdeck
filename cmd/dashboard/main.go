@@ -25,6 +25,8 @@ import (
 	"github.com/bnhminh1010/homelab-dashboard/internal/history"
 	"github.com/bnhminh1010/homelab-dashboard/internal/hostagent"
 	"github.com/bnhminh1010/homelab-dashboard/internal/httpapi"
+	"github.com/bnhminh1010/homelab-dashboard/internal/logging"
+	"github.com/bnhminh1010/homelab-dashboard/internal/logs"
 	"github.com/bnhminh1010/homelab-dashboard/internal/metrics"
 	"github.com/bnhminh1010/homelab-dashboard/internal/model"
 	"github.com/bnhminh1010/homelab-dashboard/internal/monitoring"
@@ -33,11 +35,13 @@ import (
 	"github.com/bnhminh1010/homelab-dashboard/internal/podman"
 	"github.com/bnhminh1010/homelab-dashboard/internal/services"
 	"github.com/bnhminh1010/homelab-dashboard/internal/slo"
+	"github.com/bnhminh1010/homelab-dashboard/internal/smartagent"
 	"github.com/bnhminh1010/homelab-dashboard/internal/store"
 	"github.com/bnhminh1010/homelab-dashboard/internal/terminal"
 )
 
 func main() {
+	logging.Configure("dashboard")
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		url := "http://127.0.0.1:8082/health/live"
 		if len(os.Args) > 2 {
@@ -59,6 +63,13 @@ func run() error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
+	}
+	var logReader logs.Reader
+	if cfg.LogsBackend == logs.BackendLoki {
+		logReader, err = logs.NewLoki(cfg.LokiURL, nil)
+		if err != nil {
+			return fmt.Errorf("configure Loki logs: %w", err)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -112,6 +123,8 @@ func run() error {
 	hostCollector, err := metrics.NewLinuxCollector(metrics.CollectorOptions{
 		ProcPath: cfg.HostProcPath, SysPath: cfg.HostSysPath, RootPath: cfg.HostRootPath,
 		NetworkInterface: cfg.NetworkInterface,
+		Mounts:           cfg.HomelabMountPoints,
+		SMART:            smartClientAdapter{client: smartagent.Client{SocketPath: cfg.SmartAgentSocket}},
 	})
 	if err != nil {
 		return fmt.Errorf("configure host metrics: %w", err)
@@ -146,7 +159,8 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("load active alert state for reconciliation: %w", err)
 	}
-	alertEngine, err := alerts.NewEngineWithOptions(database, nil, alerts.EngineOptions{DeliveryEnabled: cfg.NTFYURL != ""})
+	alertDeliveryEnabled := cfg.NTFYURL != "" || cfg.WebhookURL != "" || (cfg.TelegramBotTokenFile != "" && cfg.TelegramChatID != "") || cfg.DiscordWebhookURL != ""
+	alertEngine, err := alerts.NewEngineWithOptions(database, nil, alerts.EngineOptions{DeliveryEnabled: alertDeliveryEnabled, Maintenance: database})
 	if err != nil {
 		return fmt.Errorf("configure alert engine: %w", err)
 	}
@@ -197,20 +211,76 @@ func run() error {
 		return fmt.Errorf("configure node registry: %w", err)
 	}
 
-	var notificationSender *alerts.NTFYSender
+	var notificationSender alerts.Sender
+	var ntfyNotificationSender alerts.Sender
+	var webhookNotificationSender alerts.Sender
+	var telegramNotificationSender alerts.Sender
+	var discordNotificationSender alerts.Sender
 	var deliveryProcessor *alerts.DeliveryProcessor
 	ntfyTokenSet := false
+	webhookSecretSet := false
+	telegramBotTokenSet := false
+	var senders []alerts.Sender
 	if cfg.NTFYURL != "" {
 		token, err := loadSecretFile(cfg.NTFYTokenFile)
 		if err != nil {
 			return fmt.Errorf("load ntfy token: %w", err)
 		}
 		ntfyTokenSet = token != ""
-		notificationSender, err = alerts.NewNTFYSender(alerts.NTFYConfig{
+		configuredSender, senderErr := alerts.NewNTFYSender(alerts.NTFYConfig{
 			URL: cfg.NTFYURL, Topic: cfg.NTFYTopic, Token: token,
 		}, nil)
+		if senderErr != nil {
+			return fmt.Errorf("configure ntfy: %w", senderErr)
+		}
+		ntfyNotificationSender = configuredSender
+		senders = append(senders, configuredSender)
+	}
+	if cfg.WebhookURL != "" {
+		secret, secretErr := loadSecretFile(cfg.WebhookSecretFile)
+		if secretErr != nil {
+			return fmt.Errorf("load webhook secret: %w", secretErr)
+		}
+		webhookSecretSet = secret != ""
+		configuredSender, senderErr := alerts.NewWebhookSender(alerts.WebhookConfig{URL: cfg.WebhookURL, Secret: secret}, nil)
+		if senderErr != nil {
+			return fmt.Errorf("configure webhook: %w", senderErr)
+		}
+		webhookNotificationSender = configuredSender
+		senders = append(senders, configuredSender)
+	}
+	if cfg.TelegramBotTokenFile != "" && cfg.TelegramChatID != "" {
+		token, tokenErr := loadSecretFile(cfg.TelegramBotTokenFile)
+		if tokenErr != nil {
+			return fmt.Errorf("load telegram bot token: %w", tokenErr)
+		}
+		telegramBotTokenSet = token != ""
+		if token != "" {
+			configuredSender, senderErr := alerts.NewTelegramSender(alerts.TelegramConfig{
+				BotToken: token,
+				ChatID:   cfg.TelegramChatID,
+			}, nil)
+			if senderErr != nil {
+				return fmt.Errorf("configure telegram: %w", senderErr)
+			}
+			telegramNotificationSender = configuredSender
+			senders = append(senders, configuredSender)
+		}
+	}
+	if cfg.DiscordWebhookURL != "" {
+		configuredSender, senderErr := alerts.NewDiscordSender(alerts.DiscordConfig{
+			WebhookURL: cfg.DiscordWebhookURL,
+		}, nil)
+		if senderErr != nil {
+			return fmt.Errorf("configure discord: %w", senderErr)
+		}
+		discordNotificationSender = configuredSender
+		senders = append(senders, configuredSender)
+	}
+	if len(senders) > 0 {
+		notificationSender, err = alerts.NewMultiSender(senders...)
 		if err != nil {
-			return fmt.Errorf("configure ntfy: %w", err)
+			return fmt.Errorf("configure alert notifications: %w", err)
 		}
 		deliveryProcessor, err = alerts.NewDeliveryProcessor(database, notificationSender, nil)
 		if err != nil {
@@ -238,7 +308,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	authManager := auth.NewManager(cfg.AdminUsers, cfg.TrustTailscaleHeaders, cfg.TrustTailscaleHeaders)
+	authManager := auth.NewManager(cfg.AdminUsers, cfg.TrustTailscaleHeaders, cfg.TrustTailscaleHeaders, cfg.TrustedProxies...)
 	api, err := httpapi.New(httpapi.Options{
 		Auth: authManager, Metrics: hub, Services: serviceManager, Audit: database,
 		Terminal: terminalManager, Static: staticHandler, SecureOrigin: cfg.TrustTailscaleHeaders,
@@ -246,13 +316,21 @@ func run() error {
 		Nodes: nodeService, NodeRegistry: nodeRegistry,
 		History: database, HistoryQuota: historyWriter.QuotaState,
 		Alerts: database, Notifications: notificationSender, NTFYURL: cfg.NTFYURL, NTFYTopic: cfg.NTFYTopic, NTFYTokenSet: ntfyTokenSet,
+		NTFYNotifications: ntfyNotificationSender, WebhookNotifications: webhookNotificationSender,
+		TelegramNotifications: telegramNotificationSender, DiscordNotifications: discordNotificationSender,
+		TelegramChatID: cfg.TelegramChatID, TelegramBotTokenSet: telegramBotTokenSet,
+		DiscordWebhookURL: cfg.DiscordWebhookURL,
+		WebhookURL: cfg.WebhookURL, WebhookSecretSet: webhookSecretSet,
 		DashboardConfig:        dashboardConfig,
 		DashboardConfigApplied: serviceManager.InvalidateHealth,
 		Preferences:            database,
+		WidgetContent:          database,
 		SLO:                    sloService,
 		Operations:             database,
 		Topology:               database,
 		Checks:                 database,
+		Logs:                   logReader,
+		ContainerLifecycle:     containerLifecycleAdapter{local: podmanClient, registry: nodeRegistry},
 		Ready: func(readyContext context.Context) error {
 			if err := database.Ping(readyContext); err != nil {
 				return err
@@ -640,12 +718,49 @@ func (adapter hostAgentAdapter) Open(ctx context.Context, size terminal.HostSize
 	return hostSessionAdapter{Session: session}, nil
 }
 
+type smartClientAdapter struct {
+	client smartagent.Client
+}
+
+func (a smartClientAdapter) Check(ctx context.Context, device string) (model.SMARTInfo, error) {
+	res, err := a.client.Check(ctx, device)
+	return model.SMARTInfo{Status: res.Status, TemperatureCelsius: res.TemperatureCelsius, Message: res.Message}, err
+}
+
 type hostSessionAdapter struct {
 	hostagent.Session
 }
 
 type nodeTerminalAdapter struct {
 	registry *nodes.Registry
+}
+
+type containerLifecycleAdapter struct {
+	local    *podman.Client
+	registry *nodes.Registry
+}
+
+func (adapter containerLifecycleAdapter) Restart(ctx context.Context, nodeID, containerID string) error {
+	if nodeID == "local" {
+		return adapter.local.Restart(ctx, containerID)
+	}
+	_, err := adapter.registry.Execute(ctx, nodeID, nodes.MessageContainerRestart, nodes.ContainerAction{ContainerID: containerID})
+	return err
+}
+
+func (adapter containerLifecycleAdapter) Stop(ctx context.Context, nodeID, containerID string) error {
+	if nodeID == "local" {
+		return adapter.local.Stop(ctx, containerID)
+	}
+	_, err := adapter.registry.Execute(ctx, nodeID, nodes.MessageContainerStop, nodes.ContainerAction{ContainerID: containerID})
+	return err
+}
+
+func (adapter containerLifecycleAdapter) Inspect(ctx context.Context, nodeID, containerID string) (podman.ContainerInspect, error) {
+	if nodeID == "local" {
+		return adapter.local.InspectFull(ctx, containerID)
+	}
+	return podman.ContainerInspect{}, errors.New("podman: remote inspect not supported")
 }
 
 func (adapter nodeTerminalAdapter) Probe(_ context.Context, nodeID string) error {

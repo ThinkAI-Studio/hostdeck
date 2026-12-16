@@ -18,6 +18,10 @@ func TestLoadFromDefaultsAndOverrides(t *testing.T) {
 		"NTFY_URL":              "https://ntfy.example.com",
 		"NTFY_TOPIC":            "homelab-alerts",
 		"NTFY_TOKEN_FILE":       "/run/secrets/ntfy-token",
+		"WEBHOOK_URL":           "https://hooks.example.com/homelab",
+		"WEBHOOK_SECRET_FILE":   "/run/secrets/webhook-secret",
+		"LOGS_BACKEND":          "loki",
+		"LOKI_URL":              "http://loki:3100",
 	}
 	cfg, err := LoadFrom(func(key string) string { return values[key] })
 	if err != nil {
@@ -41,8 +45,11 @@ func TestLoadFromDefaultsAndOverrides(t *testing.T) {
 	if cfg.TailscaleSOCKS5Address != "127.0.0.1:1055" {
 		t.Fatalf("unexpected SOCKS5 address: %q", cfg.TailscaleSOCKS5Address)
 	}
-	if cfg.HistoryQuotaBytes != 1<<30 || cfg.NTFYURL != "https://ntfy.example.com" || cfg.NTFYTokenFile != "/run/secrets/ntfy-token" {
+	if cfg.HistoryQuotaBytes != 1<<30 || cfg.NTFYURL != "https://ntfy.example.com" || cfg.NTFYTokenFile != "/run/secrets/ntfy-token" || cfg.WebhookURL != "https://hooks.example.com/homelab" || cfg.WebhookSecretFile != "/run/secrets/webhook-secret" {
 		t.Fatalf("unexpected history/ntfy config: %+v", cfg)
+	}
+	if cfg.LogsBackend != "loki" || cfg.LokiURL != "http://loki:3100" {
+		t.Fatalf("unexpected logs config: %+v", cfg)
 	}
 }
 
@@ -104,6 +111,8 @@ func TestLoadFromRejectsBadValues(t *testing.T) {
 		"TAILSCALE_SOCKS5_ADDR": "10.0.0.2:1055",
 		"HISTORY_QUOTA_BYTES":   "1024",
 		"NTFY_TOKEN_FILE":       "token.txt",
+		"WEBHOOK_SECRET_FILE":   "secret.txt",
+		"LOGS_BACKEND":          "unsupported",
 	} {
 		t.Run(key, func(t *testing.T) {
 			_, err := LoadFrom(func(candidate string) string {
@@ -119,6 +128,17 @@ func TestLoadFromRejectsBadValues(t *testing.T) {
 	}
 }
 
+func TestLoadFromRequiresHTTPURLForLoki(t *testing.T) {
+	for _, values := range []map[string]string{
+		{"LOGS_BACKEND": "loki"},
+		{"LOGS_BACKEND": "loki", "LOKI_URL": "file:///tmp/loki"},
+	} {
+		if _, err := LoadFrom(func(key string) string { return values[key] }); err == nil {
+			t.Fatalf("expected invalid Loki configuration: %#v", values)
+		}
+	}
+}
+
 func TestLoadFromRequiresCompleteNTFYConfiguration(t *testing.T) {
 	for _, values := range []map[string]string{
 		{"NTFY_URL": "https://ntfy.example.com"},
@@ -128,5 +148,36 @@ func TestLoadFromRequiresCompleteNTFYConfiguration(t *testing.T) {
 		if _, err := LoadFrom(func(key string) string { return values[key] }); err == nil {
 			t.Fatalf("expected invalid ntfy config: %#v", values)
 		}
+	}
+}
+
+func TestLoadFromRequiresCompleteWebhookConfiguration(t *testing.T) {
+	for _, values := range []map[string]string{
+		{"WEBHOOK_URL": "https://hooks.example.com"},
+		{"WEBHOOK_SECRET_FILE": "/run/secrets/webhook"},
+		{"WEBHOOK_URL": "https://user:pass@hooks.example.com", "WEBHOOK_SECRET_FILE": "/run/secrets/webhook"},
+		{"WEBHOOK_URL": "https://hooks.example.com?token=bad", "WEBHOOK_SECRET_FILE": "/run/secrets/webhook"},
+	} {
+		if _, err := LoadFrom(func(key string) string { return values[key] }); err == nil {
+			t.Fatalf("expected invalid webhook config: %#v", values)
+		}
+	}
+}
+
+func TestLoadFromMountPoints(t *testing.T) {
+	// Valid absolute mount points: accepted, deduplicated, order preserved.
+	values := map[string]string{"HOMELAB_MOUNT_POINTS": "/, /data, /data, /boot"}
+	cfg, err := LoadFrom(func(key string) string { return values[key] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.HomelabMountPoints) != 3 || cfg.HomelabMountPoints[0] != "/" || cfg.HomelabMountPoints[1] != "/data" || cfg.HomelabMountPoints[2] != "/boot" {
+		t.Fatalf("unexpected mount points: %v", cfg.HomelabMountPoints)
+	}
+
+	// Relative mount point must be rejected.
+	bad := map[string]string{"HOMELAB_MOUNT_POINTS": "/, data"}
+	if _, err := LoadFrom(func(key string) string { return bad[key] }); err == nil {
+		t.Fatal("expected invalid relative mount point to be rejected")
 	}
 }

@@ -91,6 +91,14 @@ export function createOperationsController({ api, demo = false, toast, onSelectN
   const topologyDependent = document.getElementById("topology-dependent");
   const topologyDependency = document.getElementById("topology-dependency");
   const topologyLabel = document.getElementById("topology-label");
+  const topologyArrangeToggle = document.getElementById("topology-arrange-toggle");
+  const topologyZoomOut = document.getElementById("topology-zoom-out");
+  const topologyZoomIn = document.getElementById("topology-zoom-in");
+  const topologyZoomLevel = document.getElementById("topology-zoom-level");
+  const topologyResetLayout = document.getElementById("topology-reset-layout");
+  const topologyDependencyTree = document.getElementById("topology-dependency-tree");
+  const topologyTooltip = document.getElementById("topology-tooltip");
+  const TOPOLOGY_POSITIONS_KEY = "homelab.topology.positions.v2";
   let services = [];
   let localSnapshot = null;
   let selectedNode = "local";
@@ -106,7 +114,41 @@ export function createOperationsController({ api, demo = false, toast, onSelectN
   let hasSLOResult = false;
   let hasChecksResult = false;
   let hasTopologyResult = false;
+  let topologyArrange = false;
+  let topologyZoom = 1;
+  let topologyPositions = {};
+  let topologySvg = null;
+  let topologyPositionMap = new Map();
+  let topologyEdgeRefs = [];
+  let topologyDrag = null;
+  let suppressTopologyClickUntil = 0;
   let controllers = { slo: null, events: null, nodes: null, checks: null, topology: null };
+
+  try { topologyPositions = JSON.parse(localStorage.getItem(TOPOLOGY_POSITIONS_KEY) || "{}"); } catch { topologyPositions = {}; }
+
+  function saveTopologyPositions() {
+    try { localStorage.setItem(TOPOLOGY_POSITIONS_KEY, JSON.stringify(topologyPositions)); } catch { /* Storage is optional. */ }
+  }
+
+  function topologyPosition(id, fallback, width, height) {
+    const saved = topologyPositions[selectedNode]?.[id];
+    return Number.isFinite(saved?.x) && Number.isFinite(saved?.y) ? { ...fallback, x: saved.x, y: saved.y } : fallback;
+  }
+
+  function persistTopologyPositions() {
+    const nodePositions = {};
+    for (const [id, position] of topologyPositionMap) {
+      nodePositions[id] = { x: position.x, y: position.y };
+    }
+    topologyPositions[selectedNode] = nodePositions;
+    saveTopologyPositions();
+  }
+
+  function setTopologyZoom(next) {
+    topologyZoom = Math.max(0.75, Math.min(1.75, Number(next) || 1));
+    if (topologyZoomLevel) topologyZoomLevel.textContent = `${Math.round(topologyZoom * 100)}%`;
+    if (topologySvg) topologySvg.style.width = `${Math.round(topologyZoom * 100)}%`;
+  }
 
   function abort(name) {
     controllers[name]?.abort();
@@ -147,6 +189,78 @@ export function createOperationsController({ api, demo = false, toast, onSelectN
 
   function serviceName(id) {
     return services.find((service) => String(service.id || service.ID) === String(id))?.name || id || "Unknown service";
+  }
+
+  let topologyFocusId = null;
+
+  function topologyNeighbors(id) {
+    const neighbors = new Set();
+    for (const edge of topology) {
+      if (String(edge.dependentServiceId) === String(id)) neighbors.add(String(edge.dependencyServiceId));
+      if (String(edge.dependencyServiceId) === String(id)) neighbors.add(String(edge.dependentServiceId));
+    }
+    return neighbors;
+  }
+
+  function renderTopologyDependencyTree() {
+    if (!topologyDependencyTree) return;
+    topologyDependencyTree.replaceChildren();
+    const heading = document.createElement("h3"); heading.textContent = "DEPENDENCY TREE"; topologyDependencyTree.append(heading);
+    for (const service of services.slice(0, 100)) {
+      const id = String(service.id || service.ID);
+      const details = document.createElement("details"); details.open = id === topologyFocusId;
+      const summary = document.createElement("summary");
+      summary.innerHTML = `<span class="topology-tree-caret">▸</span><span class="topology-health-dot" data-level="${healthLevel(statusOf(service))}"></span><span>${service.name || id}</span>`;
+      const body = document.createElement("div"); body.className = "topology-tree-children";
+      const deps = topology.filter((edge) => String(edge.dependentServiceId) === id).map((edge) => String(edge.dependencyServiceId));
+      const dependents = topology.filter((edge) => String(edge.dependencyServiceId) === id).map((edge) => String(edge.dependentServiceId));
+      const addGroup = (label, ids) => {
+        if (!ids.length) return;
+        const groupLabel = document.createElement("small"); groupLabel.textContent = label; body.append(groupLabel);
+        for (const relatedId of ids) {
+          const row = document.createElement("button"); row.type = "button"; row.className = "topology-tree-row";
+          const related = services.find((item) => String(item.id || item.ID) === relatedId);
+          row.innerHTML = `<span class="topology-health-dot" data-level="${healthLevel(statusOf(related))}"></span><b>${serviceName(relatedId)}</b>`;
+          row.addEventListener("click", (event) => { event.stopPropagation(); focusTopology(relatedId); });
+          body.append(row);
+        }
+      };
+      addGroup("DEPENDS ON", deps); addGroup("DEPENDED BY", dependents);
+      if (!deps.length && !dependents.length) { const empty = document.createElement("small"); empty.textContent = "NO CONNECTIONS"; body.append(empty); }
+      details.append(summary, body); topologyDependencyTree.append(details);
+    }
+  }
+
+  function focusTopology(id) {
+    topologyFocusId = id == null ? null : (topologyFocusId === String(id) ? null : String(id));
+    const neighbors = topologyFocusId ? topologyNeighbors(topologyFocusId) : new Set();
+    for (const position of topologyPositionMap.values()) {
+      const node = position.group;
+      if (!node) continue;
+      const active = !topologyFocusId || String(position.service.id || position.service.ID) === topologyFocusId || neighbors.has(String(position.service.id || position.service.ID));
+      node.classList.toggle("neighbors", Boolean(topologyFocusId && active));
+      node.classList.toggle("dimmed", Boolean(topologyFocusId && !active));
+    }
+    for (const edge of topologyEdgeRefs) {
+      const active = !topologyFocusId || edge.from === topologyFocusId || edge.to === topologyFocusId;
+      edge.path.classList.toggle("neighbors", Boolean(topologyFocusId && active));
+      edge.path.classList.toggle("dimmed", Boolean(topologyFocusId && !active));
+    }
+    renderTopologyDependencyTree();
+  }
+
+  function hideTopologyTooltip() { if (topologyTooltip) topologyTooltip.hidden = true; }
+
+  function showTopologyTooltip(service, group) {
+    if (!topologyTooltip || !service || !group) return;
+    const id = String(service.id || service.ID);
+    const rect = group.getBoundingClientRect();
+    const dependsOn = topology.filter((edge) => String(edge.dependentServiceId) === id).length;
+    const dependedBy = topology.filter((edge) => String(edge.dependencyServiceId) === id).length;
+    topologyTooltip.innerHTML = `<strong>${service.name || id}</strong><span>STATUS <b data-level="${healthLevel(statusOf(service))}">${statusOf(service)}</b></span><span>DEPENDS ON <b>${dependsOn}</b></span><span>DEPENDED BY <b>${dependedBy}</b></span>`;
+    topologyTooltip.style.left = `${Math.min(rect.right + 12, window.innerWidth - 190)}px`;
+    topologyTooltip.style.top = `${Math.max(8, rect.top - 8)}px`;
+    topologyTooltip.hidden = false;
   }
 
   function renderSLO(items) {
@@ -451,19 +565,149 @@ export function createOperationsController({ api, demo = false, toast, onSelectN
   }
 
   function renderTopology() {
+    topologyFocusId = null;
+    hideTopologyTooltip();
     canvas.replaceChildren();
     topologyCount.textContent = String(topology.length);
     renderTopologyEdgeList();
     const visible = services.slice(0, 100);
-    if (!visible.length) { canvas.textContent = "Add services before drawing their dependencies."; return; }
-    const width = Math.max(360, canvas.clientWidth || 640); const height = Math.max(260, Math.ceil(visible.length / 5) * 116);
+    if (!visible.length) {
+      topologyPositions[selectedNode] = {};
+      saveTopologyPositions();
+      canvas.textContent = "Add services before drawing their dependencies.";
+      return;
+    }
+    let width = Math.max(360, canvas.clientWidth || 640); let height = Math.max(260, Math.ceil(visible.length / 5) * 116);
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("viewBox", `0 0 ${width} ${height}`); svg.setAttribute("role", "group"); svg.setAttribute("aria-label", "Manual service dependencies");
+    topologySvg = svg;
+    canvas.dataset.arrange = String(topologyArrange);
+    setTopologyZoom(topologyZoom);
     const defs = document.createElementNS(svg.namespaceURI, "defs"); const marker = document.createElementNS(svg.namespaceURI, "marker"); marker.setAttribute("id", "topology-arrow"); marker.setAttribute("viewBox", "0 0 10 10"); marker.setAttribute("refX", "8"); marker.setAttribute("refY", "5"); marker.setAttribute("markerWidth", "6"); marker.setAttribute("markerHeight", "6"); marker.setAttribute("orient", "auto-start-reverse"); const path = document.createElementNS(svg.namespaceURI, "path"); path.setAttribute("d", "M 0 0 L 10 5 L 0 10 z"); marker.append(path); defs.append(marker); svg.append(defs);
-    const positions = new Map(); const columns = Math.min(5, Math.max(1, visible.length));
-    visible.forEach((service, index) => positions.set(String(service.id || service.ID), { x: 80 + (index % columns) * ((width - 160) / Math.max(1, columns - 1)), y: 64 + Math.floor(index / columns) * 110, service }));
+    const positions = new Map();
+    let dagreGraph = null;
+    if (typeof dagre !== "undefined" && dagre.graphlib) {
+      dagreGraph = new dagre.graphlib.Graph();
+      dagreGraph.setGraph({ rankdir: "LR", nodesep: 44, ranksep: 96, marginx: 80, marginy: 56 });
+      dagreGraph.setDefaultEdgeLabel(() => ({}));
+      for (const service of visible) dagreGraph.setNode(String(service.id || service.ID), { width: 124, height: 48 });
+      for (const edge of topology) {
+        const dependent = String(edge.dependentServiceId); const dependency = String(edge.dependencyServiceId);
+        if (dagreGraph.hasNode(dependent) && dagreGraph.hasNode(dependency)) dagreGraph.setEdge(dependent, dependency);
+      }
+      dagre.layout(dagreGraph);
+      const tierXs = [...new Set(visible.map((service) => Math.round(dagreGraph.node(String(service.id || service.ID)).x)))].sort((a, b) => a - b);
+      const tierByX = new Map(tierXs.map((x, index) => [x, index]));
+      for (const service of visible) {
+        const id = String(service.id || service.ID);
+        const node = dagreGraph.node(id);
+        positions.set(id, { x: node.x, y: node.y, rank: tierByX.get(Math.round(node.x)) || 0, service });
+      }
+      const savedNodePositions = topologyPositions[selectedNode] || {};
+      for (const [id, pos] of Object.entries(savedNodePositions)) {
+        const target = positions.get(id);
+        if (target && Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) { target.x = pos.x; target.y = pos.y; }
+      }
+      const renderedTierXs = [...new Set([...positions.values()].map((position) => Math.round(position.x)))].sort((a, b) => a - b);
+      const renderedTierByX = new Map(renderedTierXs.map((x, index) => [x, index]));
+      for (const position of positions.values()) position.rank = renderedTierByX.get(Math.round(position.x)) || 0;
+      width = Math.ceil(dagreGraph.graph().width); height = Math.ceil(dagreGraph.graph().height);
+      svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    } else {
+      const columns = Math.min(5, Math.max(1, visible.length));
+      visible.forEach((service, index) => {
+        const id = String(service.id || service.ID);
+        const fallback = { x: columns === 1 ? width / 2 : 80 + (index % columns) * ((width - 160) / Math.max(1, columns - 1)), y: 64 + Math.floor(index / columns) * 110, service };
+        const saved = topologyPosition(id, fallback, width, height);
+        saved.x = Math.max(70, Math.min(width - 70, saved.x));
+        saved.y = Math.max(30, Math.min(height - 30, saved.y));
+        positions.set(id, saved);
+      });
+    }
+    topologyPositionMap = positions;
+    const tierBounds = new Map();
+    for (const position of positions.values()) {
+      const tier = tierBounds.get(position.rank || 0) || { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+      tier.minX = Math.min(tier.minX, position.x - 82); tier.maxX = Math.max(tier.maxX, position.x + 82);
+      tier.minY = Math.min(tier.minY, position.y - 40); tier.maxY = Math.max(tier.maxY, position.y + 40);
+      tierBounds.set(position.rank || 0, tier);
+    }
+    const tierNames = ["SOURCE", "APP", "DATA", "STORAGE"];
+    const bands = document.createElementNS(svg.namespaceURI, "g"); bands.setAttribute("class", "topology-tier-bands");
+    for (const [rank, bounds] of [...tierBounds.entries()].sort((a, b) => a[0] - b[0])) {
+      const band = document.createElementNS(svg.namespaceURI, "rect"); band.setAttribute("class", "topology-tier-band");
+      band.setAttribute("x", bounds.minX); band.setAttribute("y", bounds.minY); band.setAttribute("width", bounds.maxX - bounds.minX); band.setAttribute("height", bounds.maxY - bounds.minY); bands.append(band);
+      const label = document.createElementNS(svg.namespaceURI, "text"); label.setAttribute("class", "topology-tier-label"); label.setAttribute("x", bounds.minX + 12); label.setAttribute("y", bounds.minY + 15); label.textContent = `TIER ${rank} · ${tierNames[Math.min(rank, tierNames.length - 1)]}`; bands.append(label);
+    }
+    svg.append(bands);
+    if (!dagreGraph) persistTopologyPositions();
+    topologyEdgeRefs = [];
+    const EDGE_HALF_W = 62 + 8, EDGE_HALF_H = 24 + 8;
+    const segmentHitsRect = (x1, y1, x2, y2, rx, ry, hw, hh) => {
+      const dx = x2 - x1, dy = y2 - y1;
+      const p = [-dx, dx, -dy, dy];
+      const q = [x1 - (rx - hw), (rx + hw) - x1, y1 - (ry - hh), (ry + hh) - y1];
+      let t0 = 0, t1 = 1;
+      for (let i = 0; i < 4; i++) {
+        if (p[i] === 0) { if (q[i] < 0) return false; }
+        else {
+          const t = q[i] / p[i];
+          if (p[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+          else { if (t < t0) return false; if (t < t1) t1 = t; }
+        }
+      }
+      return t0 < t1 && t1 > 0.05 && t0 < 0.95;
+    };
+    const routeEdge = (x1, y1, x2, y2, blockers) => {
+      const points = [];
+      let cx = x1, cy = y1;
+      let side = "";
+      for (let i = 0; i < 6; i++) {
+        let blocked = null;
+        for (const b of blockers) {
+          if (Math.abs(x1 - b.x) < EDGE_HALF_W && Math.abs(y1 - b.y) < EDGE_HALF_H) continue;
+          if (segmentHitsRect(cx, cy, x2, y2, b.x, b.y, EDGE_HALF_W, EDGE_HALF_H)) { blocked = b; break; }
+        }
+        if (!blocked) break;
+        const above = blocked.y - EDGE_HALF_H - 18;
+        const below = blocked.y + EDGE_HALF_H + 18;
+        let wy;
+        if (side === "above") { wy = below; side = "below"; }
+        else if (side === "below") { wy = above; side = "above"; }
+        else { wy = y2 > blocked.y ? above : below; side = wy === above ? "above" : "below"; }
+        if (cx === blocked.x && cy === wy) break;
+        points.push({ x: blocked.x, y: wy });
+        cx = blocked.x; cy = wy;
+      }
+      return [{ x: x1, y: y1 }, ...points, { x: x2, y: y2 }];
+    };
+    const updateGeometry = () => {
+      const blockers = [...positions.values()];
+      const dragging = topologyDrag !== null;
+      for (const edge of topologyEdgeRefs) {
+        const from = positions.get(edge.from); const to = positions.get(edge.to);
+        if (!from || !to) continue;
+        if (!dragging && edge.dagrePoints) continue;
+        const points = routeEdge(from.x, from.y, to.x, to.y, blockers.filter((p) => p !== from && p !== to));
+        edge.path.setAttribute("d", `M ${points.map((p) => `${p.x} ${p.y}`).join(" L ")}`);
+      }
+      for (const item of positions.values()) {
+        item.group?.querySelector("rect")?.setAttribute("x", item.x - 62);
+        item.group?.querySelector("rect")?.setAttribute("y", item.y - 24);
+        item.group?.querySelector("circle")?.setAttribute("cx", item.x - 47);
+        item.group?.querySelector("circle")?.setAttribute("cy", item.y);
+        item.group?.querySelector("text")?.setAttribute("x", item.x + 2);
+        item.group?.querySelector("text")?.setAttribute("y", item.y + 4);
+      }
+    };
     for (const edge of topology) {
       const from = positions.get(String(edge.dependentServiceId)); const to = positions.get(String(edge.dependencyServiceId)); if (!from || !to) continue;
-      const line = document.createElementNS(svg.namespaceURI, "line"); line.setAttribute("class", "topology-edge"); line.setAttribute("x1", from.x); line.setAttribute("y1", from.y); line.setAttribute("x2", to.x); line.setAttribute("y2", to.y); line.setAttribute("marker-end", "url(#topology-arrow)"); line.setAttribute("tabindex", admin ? "0" : "-1"); line.setAttribute("aria-label", `${serviceName(edge.dependentServiceId)} depends on ${serviceName(edge.dependencyServiceId)}${admin ? "; activate to remove" : ""}`);
+      const line = document.createElementNS(svg.namespaceURI, "path"); line.setAttribute("class", "topology-edge"); line.setAttribute("marker-end", "url(#topology-arrow)"); line.setAttribute("tabindex", admin ? "0" : "-1"); line.setAttribute("aria-label", `${serviceName(edge.dependentServiceId)} depends on ${serviceName(edge.dependencyServiceId)}${admin ? "; activate to remove" : ""}`);
+      let dagrePoints = null;
+      const dagreEdge = dagreGraph?.edge(String(edge.dependentServiceId), String(edge.dependencyServiceId));
+      if (dagreEdge?.points?.length) {
+        dagrePoints = dagreEdge.points;
+        line.setAttribute("d", `M ${dagrePoints.map((p) => `${p.x} ${p.y}`).join(" L ")}`);
+      }
       if (admin) {
         line.setAttribute("role", "button");
         line.setAttribute("aria-keyshortcuts", "Enter Space Delete");
@@ -475,15 +719,68 @@ export function createOperationsController({ api, demo = false, toast, onSelectN
           }
         });
       }
+      topologyEdgeRefs.push({ path: line, from: String(edge.dependentServiceId), to: String(edge.dependencyServiceId), dagrePoints });
       svg.append(line);
     }
     for (const position of positions.values()) {
-      const group = document.createElementNS(svg.namespaceURI, "g"); group.setAttribute("class", "topology-node"); group.dataset.level = healthLevel(statusOf(position.service)); group.setAttribute("tabindex", "0"); group.setAttribute("role", "button"); group.setAttribute("aria-label", `Open service ${position.service.name}`);
+      const group = document.createElementNS(svg.namespaceURI, "g"); group.setAttribute("class", "topology-node"); group.dataset.level = healthLevel(statusOf(position.service)); group.setAttribute("tabindex", "0"); group.setAttribute("role", "button"); group.setAttribute("aria-label", `Open service ${position.service.name}`); group.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight");
       const rect = document.createElementNS(svg.namespaceURI, "rect"); rect.setAttribute("x", position.x - 62); rect.setAttribute("y", position.y - 24); rect.setAttribute("width", "124"); rect.setAttribute("height", "48"); rect.setAttribute("rx", "5");
-      const text = document.createElementNS(svg.namespaceURI, "text"); text.setAttribute("x", position.x); text.setAttribute("y", position.y + 4); text.setAttribute("text-anchor", "middle"); text.textContent = String(position.service.name || "service").slice(0, 20);
-      group.append(rect, text); group.addEventListener("click", () => onOpenServices?.(position.service)); group.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpenServices?.(position.service); } }); svg.append(group);
+      const dot = document.createElementNS(svg.namespaceURI, "circle"); dot.setAttribute("class", "topology-health-dot"); dot.setAttribute("cx", position.x - 47); dot.setAttribute("cy", position.y); dot.setAttribute("r", "5"); dot.dataset.level = healthLevel(statusOf(position.service));
+      const text = document.createElementNS(svg.namespaceURI, "text"); text.setAttribute("x", position.x + 2); text.setAttribute("y", position.y + 4); text.setAttribute("text-anchor", "middle"); text.textContent = String(position.service.name || "service").slice(0, 20);
+      position.group = group;
+      group.append(rect, dot, text);
+      group.addEventListener("pointerenter", () => showTopologyTooltip(position.service, group));
+      group.addEventListener("pointerleave", hideTopologyTooltip);
+      group.addEventListener("click", (event) => {
+        if (Date.now() >= suppressTopologyClickUntil && !topologyArrange) { event.stopPropagation(); focusTopology(position.service.id || position.service.ID); }
+        if (Date.now() >= suppressTopologyClickUntil && topologyArrange) onOpenServices?.(position.service);
+      });
+      group.addEventListener("pointerdown", (event) => {
+        if (!topologyArrange || event.button !== 0) return;
+        group.setPointerCapture?.(event.pointerId);
+        topologyDrag = { id: String(position.service.id || position.service.ID), pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: position.x, originY: position.y, moved: false };
+        event.preventDefault();
+      });
+      group.addEventListener("pointermove", (event) => {
+        if (!topologyDrag || topologyDrag.pointerId !== event.pointerId || topologyDrag.id !== String(position.service.id || position.service.ID)) return;
+        const bounds = svg.getBoundingClientRect();
+        const dx = (event.clientX - topologyDrag.startX) * width / Math.max(1, bounds.width);
+        const dy = (event.clientY - topologyDrag.startY) * height / Math.max(1, bounds.height);
+        topologyDrag.moved = topologyDrag.moved || Math.hypot(dx, dy) >= 4;
+        position.x = Math.max(70, Math.min(width - 70, topologyDrag.originX + dx));
+        position.y = Math.max(30, Math.min(height - 30, topologyDrag.originY + dy));
+        updateGeometry();
+      });
+      const finishDrag = (event) => {
+        if (!topologyDrag || topologyDrag.pointerId !== event.pointerId) return;
+        if (topologyDrag.moved) { suppressTopologyClickUntil = Date.now() + 200; persistTopologyPositions(); }
+        topologyDrag = null;
+        group.releasePointerCapture?.(event.pointerId);
+      };
+      group.addEventListener("pointerup", finishDrag);
+      group.addEventListener("pointercancel", finishDrag);
+      group.addEventListener("keydown", (event) => {
+        if (topologyArrange && ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+          event.preventDefault();
+          const step = event.shiftKey ? 24 : 8;
+          if (event.key === "ArrowUp") position.y -= step;
+          if (event.key === "ArrowDown") position.y += step;
+          if (event.key === "ArrowLeft") position.x -= step;
+          if (event.key === "ArrowRight") position.x += step;
+          position.x = Math.max(70, Math.min(width - 70, position.x));
+          position.y = Math.max(30, Math.min(height - 30, position.y));
+          updateGeometry();
+          persistTopologyPositions();
+          return;
+        }
+        if (!topologyArrange && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onOpenServices?.(position.service); }
+      });
+      svg.append(group);
     }
+    svg.addEventListener("click", () => { focusTopology(null); hideTopologyTooltip(); });
+    updateGeometry();
     canvas.append(svg);
+    renderTopologyDependencyTree();
   }
 
   async function refreshTopology() {
@@ -542,6 +839,20 @@ export function createOperationsController({ api, demo = false, toast, onSelectN
   });
   for (const button of sloButtons) button.addEventListener("click", () => setSLOWindow(button.dataset.sloWindow));
   nodesRefresh?.addEventListener("click", () => { refreshNodes(); refreshChecks(); });
+  topologyArrangeToggle?.addEventListener("click", () => {
+    topologyArrange = !topologyArrange;
+    topologyArrangeToggle.setAttribute("aria-pressed", String(topologyArrange));
+    topologyArrangeToggle.textContent = topologyArrange ? "DONE" : "ARRANGE";
+    renderTopology();
+  });
+  topologyZoomOut?.addEventListener("click", () => setTopologyZoom(topologyZoom - 0.125));
+  topologyZoomIn?.addEventListener("click", () => setTopologyZoom(topologyZoom + 0.125));
+  topologyResetLayout?.addEventListener("click", () => {
+    topologyPositions[selectedNode] = {};
+    saveTopologyPositions();
+    topologyZoom = 1;
+    renderTopology();
+  });
 
   return {
     setAdmin(value) { admin = Boolean(value); if (services.length) refreshSLO(); renderTopology(); },
@@ -563,6 +874,7 @@ export function createOperationsController({ api, demo = false, toast, onSelectN
       const next = node || "local";
       const changed = next !== selectedNode;
       selectedNode = next;
+      topologyPositions[selectedNode] ||= {};
       if (changed) {
         hasTimelineResult = false;
         displayedTimelineRange = "";

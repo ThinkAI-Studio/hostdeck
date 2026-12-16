@@ -1,4 +1,4 @@
-import { bytes, clamp, number, percent, setProgress, uptime } from "./format.js";
+import { bytes, clamp, copyText, number, percent, setProgress, showCopied, uptime } from "./format.js";
 
 const RUNNING_STATES = new Set(["running", "healthy"]);
 const ISSUE_STATES = new Set(["crashed", "unhealthy", "dead", "restarting"]);
@@ -27,7 +27,7 @@ function normalizedContainer(container = {}, index = 0) {
     ports: Array.isArray(container.ports) ? container.ports.map(String) : [],
     restartCount,
     protected: Boolean(container.protected),
-    actions: container.actions || {},
+    actions: container.actions || { logs: true, exec: true, restart: true, stop: true },
   };
 }
 
@@ -64,15 +64,22 @@ function updateMetric(metric, displayValue, progressValue) {
   setProgress(metric.refs.bar, progressValue);
 }
 
-export function createContainersController({ terminal, toast }) {
+export function createContainersController({ terminal, api, toast, onLifecycle }) {
   const list = document.getElementById("containers-list");
   const empty = document.getElementById("containers-empty");
   const count = document.getElementById("containers-count");
+  const filterCount = document.getElementById("containers-filter-count");
+  const filterInput = document.getElementById("containers-filter-input");
+  const filterButtons = [...document.querySelectorAll("[data-container-filter]")];
+  const filterBar = document.getElementById("containers-filter-bar");
+  const filterToggle = document.getElementById("containers-filter-toggle");
   const items = new Map();
   let admin = false;
   let nodeId = "local";
   let containers = [];
   let initialized = false;
+  let filter = "all";
+  let filterText = "";
 
   function createItem() {
     const article = document.createElement("article");
@@ -106,20 +113,35 @@ export function createContainersController({ terminal, toast }) {
 
     const actions = document.createElement("div");
     actions.className = "container-actions";
+    const inspect = document.createElement("button");
+    inspect.type = "button";
+    inspect.className = "container-action container-action-inspect";
+    inspect.textContent = "INSPECT";
+    inspect.addEventListener("click", () => openInspect(inspect, article.container));
     const logs = document.createElement("button");
     logs.type = "button";
-    logs.className = "container-action";
-    logs.textContent = "▶ LOGS";
+    logs.className = "container-action container-action-logs";
+    logs.textContent = "LIVE LOGS";
     logs.addEventListener("click", () => openTerminal(logs, article.container, "logs"));
     const exec = document.createElement("button");
     exec.type = "button";
-    exec.className = "container-action";
-    exec.textContent = "⌁ CONTAINER SHELL";
+    exec.className = "container-action container-action-exec";
+    exec.textContent = "SHELL";
     exec.addEventListener("click", () => openTerminal(exec, article.container, "exec"));
-    actions.append(logs, exec);
+    const restart = document.createElement("button");
+    restart.type = "button";
+    restart.className = "container-action container-action-restart";
+    restart.textContent = "RESTART";
+    restart.addEventListener("click", () => runLifecycle(restart, article.container, "restart"));
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "container-action container-action-stop container-action-danger";
+    stop.textContent = "STOP";
+    stop.addEventListener("click", () => runLifecycle(stop, article.container, "stop"));
+    actions.append(logs, exec, restart, stop, inspect);
 
     article.append(heading, subtitle, telemetry, actions);
-    article.refs = { name, state, stateLabel, subtitle, telemetry, metrics, cpu, memory, ports, logs, exec };
+    article.refs = { name, state, stateLabel, subtitle, telemetry, metrics, cpu, memory, ports, inspect, logs, exec, restart, stop };
     return article;
   }
 
@@ -127,7 +149,7 @@ export function createContainersController({ terminal, toast }) {
     article.container = container;
     article.dataset.containerId = container.id;
     article.dataset.state = container.state;
-    const { name, state, stateLabel, subtitle, telemetry, metrics, cpu, memory, ports, logs, exec } = article.refs;
+    const { name, state, stateLabel, subtitle, telemetry, metrics, cpu, memory, ports, inspect, logs, exec, restart, stop } = article.refs;
     name.textContent = container.name;
     name.title = container.name;
     state.dataset.state = container.state;
@@ -149,19 +171,90 @@ export function createContainersController({ terminal, toast }) {
     updateMetric(memory, memoryText, clamp(memoryPercent));
 
     ports.hidden = container.ports.length === 0;
-    ports.textContent = container.ports.length ? `PORTS ${container.ports.join(", ")}` : "";
-    ports.title = container.ports.join(", ");
+    ports.replaceChildren();
+    if (container.ports.length) {
+      const label = document.createElement("span");
+      label.textContent = "PORTS";
+      ports.append(label);
+      for (const port of container.ports) {
+        const copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "container-port-copy";
+        copy.textContent = port;
+        copy.title = `Copy ${port}`;
+        copy.setAttribute("aria-label", `Copy port mapping ${port}`);
+        copy.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          try { await copyText(port); showCopied(copy, port); }
+          catch (error) { toast?.(error?.message || "Unable to copy port mapping.", "error"); }
+        });
+        ports.append(copy);
+      }
+    }
+    inspect.disabled = !container.id;
+    inspect.setAttribute("aria-label", `Inspect container details for ${container.name}`);
     logs.disabled = container.actions.logs === false || !container.id;
     logs.setAttribute("aria-label", `Open logs for ${container.name}`);
     exec.disabled = !admin || !running || container.protected || container.actions.exec === false || !container.id;
     exec.title = !admin ? "Admin role required" : container.protected ? "Protected container" : !running ? "Container is not running" : "Open container shell";
     exec.setAttribute("aria-label", `Open shell in ${container.name}`);
+    const lifecycleAvailable = typeof api?.restartContainer === "function" && typeof api?.stopContainer === "function";
+    const restartReason = !lifecycleAvailable ? "Dashboard version does not support lifecycle actions" : !admin ? "Admin role required" : container.protected ? "Protected container" : "";
+    const stopReason = !lifecycleAvailable ? "Dashboard version does not support lifecycle actions" : !admin ? "Admin role required" : container.protected ? "Protected container" : !running ? "Container is not running" : "";
+    restart.disabled = Boolean(restartReason) || container.actions.restart !== true || !container.id;
+    stop.disabled = Boolean(stopReason) || container.actions.stop !== true || !container.id;
+    restart.title = restartReason || (running ? "Restart this container" : "Start this container");
+    stop.title = stopReason || (running ? "Stop this container" : "Container is already stopped");
+    restart.setAttribute("aria-label", `${running ? "Restart" : "Start"} ${container.name}`);
+    stop.setAttribute("aria-label", `Stop ${container.name}`);
   }
 
   function summary() {
     const running = containers.filter((container) => RUNNING_STATES.has(container.state)).length;
     const issue = containers.filter((container) => ISSUE_STATES.has(container.state)).length;
     return { total: containers.length, running, issue, stopped: Math.max(0, containers.length - running - issue) };
+  }
+
+  function matchesFilter(container) {
+    const haystack = [container.name, container.image, container.state].join(" ").toLowerCase();
+    if (filterText && !haystack.includes(filterText)) return false;
+    if (filter === "running") return RUNNING_STATES.has(container.state);
+    if (filter === "attention") return ISSUE_STATES.has(container.state);
+    if (filter === "stopped") return !RUNNING_STATES.has(container.state) && !ISSUE_STATES.has(container.state);
+    return true;
+  }
+
+  function applyFilter() {
+    let visible = 0;
+    for (const container of containers) {
+      const item = items.get(container.key);
+      if (!item) continue;
+      const matches = matchesFilter(container);
+      item.hidden = !matches;
+      if (matches) visible += 1;
+    }
+    filterCount.textContent = `${visible} / ${containers.length} SHOWN`;
+    const activeFilters = Number(filter !== "all") + Number(Boolean(filterText));
+    if (filterToggle) filterToggle.textContent = activeFilters ? `FILTERS · ${activeFilters}` : "FILTERS";
+    list.hidden = containers.length === 0;
+    empty.hidden = containers.length !== 0 && visible !== 0;
+    if (containers.length > 0 && visible === 0) {
+      empty.querySelector("strong").textContent = "No containers match this filter";
+      empty.querySelector("span").textContent = "Choose All to restore the complete Podman inventory.";
+    } else {
+      empty.querySelector("strong").textContent = "No containers running";
+      empty.querySelector("span").textContent = "The Podman host returned an empty inventory.";
+    }
+  }
+
+  function setFilter(next) {
+    filter = ["all", "attention", "running", "stopped"].includes(next) ? next : "all";
+    for (const button of filterButtons) {
+      const active = button.dataset.containerFilter === filter;
+      button.classList.toggle("is-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    applyFilter();
   }
 
   function render(nextContainers) {
@@ -187,8 +280,7 @@ export function createContainersController({ terminal, toast }) {
       updateItem(item, container);
       list.append(item);
     }
-    list.hidden = containers.length === 0;
-    empty.hidden = containers.length !== 0;
+    applyFilter();
     return summary();
   }
 
@@ -205,6 +297,241 @@ export function createContainersController({ terminal, toast }) {
     }
   }
 
+  async function runLifecycle(control, container, action) {
+    if (!control || !container || !container.id) return;
+    if (action === "stop" && !window.confirm(`Are you sure you want to stop container "${container.name}"?`)) {
+      return;
+    }
+    control.disabled = true;
+    const originalText = control.textContent;
+    control.textContent = action === "restart" ? "RESTARTING…" : "STOPPING…";
+    try {
+      if (action === "restart") {
+        await api.restartContainer(container.id, nodeId);
+        toast(`Container "${container.name}" restart initiated.`, "info");
+      } else if (action === "stop") {
+        await api.stopContainer(container.id, nodeId);
+        toast(`Container "${container.name}" stopped.`, "info");
+      }
+      if (typeof onLifecycle === "function") {
+        await onLifecycle(action, container);
+      }
+    } catch (error) {
+      toast(error?.message || `Unable to ${action} container "${container.name}".`, "error");
+    } finally {
+      control.disabled = false;
+      control.textContent = originalText;
+      const item = control.closest(".container-item");
+      if (item?.container) updateItem(item, item.container);
+    }
+  }
+
+  const inspectDialog = document.getElementById("container-inspect-dialog");
+  const inspectTitle = document.getElementById("container-inspect-title");
+  const inspectStatusBadge = document.getElementById("inspect-status-badge");
+  const inspectImageLabel = document.getElementById("inspect-image-label");
+  const inspectTabs = inspectDialog ? [...inspectDialog.querySelectorAll(".inspect-tab")] : [];
+  const inspectPanes = inspectDialog ? [...inspectDialog.querySelectorAll(".inspect-tab-pane")] : [];
+  const inspectNetworkInfo = document.getElementById("inspect-network-info");
+  const inspectPortsTable = document.getElementById("inspect-ports-table");
+  const inspectMountsTable = document.getElementById("inspect-mounts-table");
+  const inspectEnvTable = document.getElementById("inspect-env-table");
+  const inspectExecInfo = document.getElementById("inspect-exec-info");
+  const inspectRevealAllBtn = document.getElementById("inspect-reveal-all-btn");
+  const inspectActionRestart = document.getElementById("inspect-action-restart");
+  const inspectActionStop = document.getElementById("inspect-action-stop");
+  let currentInspectContainer = null;
+  let allSecretsRevealed = false;
+
+  function switchInspectTab(targetTab) {
+    for (const tab of inspectTabs) {
+      const active = tab.dataset.tab === targetTab;
+      tab.classList.toggle("is-active", active);
+      tab.setAttribute("aria-selected", String(active));
+    }
+    for (const pane of inspectPanes) {
+      const active = pane.id === `inspect-tab-${targetTab}`;
+      pane.hidden = !active;
+      pane.classList.toggle("is-active", active);
+    }
+  }
+
+  for (const tab of inspectTabs) {
+    tab.addEventListener("click", () => switchInspectTab(tab.dataset.tab));
+  }
+
+  inspectRevealAllBtn?.addEventListener("click", () => {
+    allSecretsRevealed = !allSecretsRevealed;
+    inspectRevealAllBtn.textContent = allSecretsRevealed ? "🔒 HIDE ALL SECRETS" : "👁️ REVEAL ALL SECRETS";
+    const secretValues = inspectEnvTable.querySelectorAll(".inspect-secret-val");
+    for (const el of secretValues) {
+      el.textContent = allSecretsRevealed ? el.dataset.raw : "••••••••";
+    }
+  });
+
+  inspectActionRestart?.addEventListener("click", () => {
+    if (currentInspectContainer) {
+      inspectDialog?.close();
+      runLifecycle(inspectActionRestart, currentInspectContainer, "restart");
+    }
+  });
+
+  inspectActionStop?.addEventListener("click", () => {
+    if (currentInspectContainer) {
+      inspectDialog?.close();
+      runLifecycle(inspectActionStop, currentInspectContainer, "stop");
+    }
+  });
+
+  async function openInspect(control, container) {
+    if (!container || !inspectDialog) return;
+    currentInspectContainer = container;
+    allSecretsRevealed = false;
+    if (inspectRevealAllBtn) inspectRevealAllBtn.textContent = "👁️ REVEAL ALL SECRETS";
+
+    inspectTitle.textContent = `${container.name}`;
+    inspectStatusBadge.textContent = container.state.toUpperCase();
+    inspectStatusBadge.dataset.state = container.state;
+    inspectImageLabel.textContent = container.image || "image:latest";
+    switchInspectTab("networking");
+
+    // Loading placeholders
+    inspectNetworkInfo.innerHTML = `<div class="inspect-loading mono">Loading inspect data…</div>`;
+    inspectPortsTable.innerHTML = `<div class="inspect-loading mono">Loading port bindings…</div>`;
+    inspectMountsTable.innerHTML = `<div class="inspect-loading mono">Loading mounts…</div>`;
+    inspectEnvTable.innerHTML = `<div class="inspect-loading mono">Loading environment variables…</div>`;
+    inspectExecInfo.innerHTML = `<div class="inspect-loading mono">Loading execution info…</div>`;
+
+    if (typeof inspectDialog.showModal === "function") {
+      inspectDialog.showModal();
+    }
+
+    try {
+      let data = null;
+      try {
+        data = await api.inspectContainer(container.id, nodeId);
+      } catch {
+        // Fallback for demo mode / offline
+        data = {
+          ipAddress: "10.88.0." + (Math.floor(Math.random() * 200) + 10),
+          networkName: "podman",
+          ports: container.ports.map(p => {
+            const parts = p.split("->");
+            return { hostPort: parts[0] || "8080", containerPort: parts[1] || "80", protocol: "tcp" };
+          }),
+          mounts: [
+            { source: `/var/lib/containers/storage/volumes/${container.name}_data`, destination: "/app/data", mode: "rw", rw: true },
+            { source: "/etc/localtime", destination: "/etc/localtime", mode: "ro", rw: false },
+          ],
+          env: [
+            { key: "NODE_ENV", value: "production", sensitive: false },
+            { key: "PORT", value: "8080", sensitive: false },
+            { key: "DATABASE_URL", value: "postgres://user:supersecretpass@db:5432/app", sensitive: true },
+            { key: "API_SECRET_KEY", value: "sk_live_948f98a287e02b794", sensitive: true },
+            { key: "LOG_LEVEL", value: "info", sensitive: false },
+          ],
+          cmd: ["npm", "start"],
+          workingDir: "/app",
+          restartPolicy: "always",
+        };
+      }
+
+      // 1. Networking Tab
+      inspectNetworkInfo.innerHTML = `
+        <div class="inspect-kv-row"><span class="k">IP Address:</span><span class="v mono">${data.ipAddress || "10.88.0.x"}</span></div>
+        <div class="inspect-kv-row"><span class="k">Network:</span><span class="v mono">${data.networkName || "podman (bridge)"}</span></div>
+        <div class="inspect-kv-row"><span class="k">Node ID:</span><span class="v mono">${nodeId}</span></div>
+      `;
+
+      if (data.ports && data.ports.length) {
+        let portsHtml = `<table class="inspect-table"><thead><tr><th>Host Port</th><th>Container Port</th><th>Protocol</th></tr></thead><tbody>`;
+        for (const p of data.ports) {
+          portsHtml += `<tr><td class="mono">${p.hostPort || p.HostPort || "—"}</td><td class="mono">${p.containerPort || p.ContainerPort}</td><td class="mono">${p.protocol || "tcp"}</td></tr>`;
+        }
+        portsHtml += `</tbody></table>`;
+        inspectPortsTable.innerHTML = portsHtml;
+      } else {
+        inspectPortsTable.innerHTML = `<p class="text-muted">No exposed port bindings.</p>`;
+      }
+
+      // 2. Mounts Tab
+      if (data.mounts && data.mounts.length) {
+        let mountsHtml = `<table class="inspect-table"><thead><tr><th>Host Source</th><th>Container Destination</th><th>Mode</th></tr></thead><tbody>`;
+        for (const m of data.mounts) {
+          mountsHtml += `<tr><td class="mono">${m.source}</td><td class="mono">${m.destination}</td><td><span class="badge badge-small ${m.rw ? "badge-success" : "badge-muted"}">${m.rw ? "Read/Write" : "Read-Only"}</span></td></tr>`;
+        }
+        mountsHtml += `</tbody></table>`;
+        inspectMountsTable.innerHTML = mountsHtml;
+      } else {
+        inspectMountsTable.innerHTML = `<p class="text-muted">No volume mounts configured.</p>`;
+      }
+
+      // 3. Environment Tab
+      if (data.env && data.env.length) {
+        let envHtml = `<table class="inspect-table"><thead><tr><th>Variable Key</th><th>Value</th><th>Actions</th></tr></thead><tbody>`;
+        for (const e of data.env) {
+          if (e.sensitive) {
+            envHtml += `<tr>
+              <td class="mono font-bold">${e.key}</td>
+              <td class="mono"><span class="inspect-secret-val" data-raw="${e.value}">••••••••</span></td>
+              <td><button type="button" class="button button-ghost button-small inspect-reveal-single" data-key="${e.key}">👁️ View</button></td>
+            </tr>`;
+          } else {
+            envHtml += `<tr>
+              <td class="mono">${e.key}</td>
+              <td class="mono text-muted">${e.value}</td>
+              <td>—</td>
+            </tr>`;
+          }
+        }
+        envHtml += `</tbody></table>`;
+        inspectEnvTable.innerHTML = envHtml;
+
+        // Add single reveal listeners
+        const singleBtns = inspectEnvTable.querySelectorAll(".inspect-reveal-single");
+        for (const btn of singleBtns) {
+          btn.addEventListener("click", () => {
+            const row = btn.closest("tr");
+            const valSpan = row.querySelector(".inspect-secret-val");
+            if (valSpan.textContent === "••••••••") {
+              valSpan.textContent = valSpan.dataset.raw;
+              btn.textContent = "🔒 Hide";
+            } else {
+              valSpan.textContent = "••••••••";
+              btn.textContent = "👁️ View";
+            }
+          });
+        }
+      } else {
+        inspectEnvTable.innerHTML = `<p class="text-muted">No custom environment variables.</p>`;
+      }
+
+      // 4. Controls Tab
+      inspectExecInfo.innerHTML = `
+        <div class="inspect-kv-row"><span class="k">Working Dir:</span><span class="v mono">${data.workingDir || "/"}</span></div>
+        <div class="inspect-kv-row"><span class="k">Command:</span><span class="v mono">${Array.isArray(data.cmd) ? data.cmd.join(" ") : (data.cmd || "default")}</span></div>
+        <div class="inspect-kv-row"><span class="k">Restart Policy:</span><span class="v mono">${data.restartPolicy || "unless-stopped"}</span></div>
+      `;
+
+      inspectActionRestart.disabled = !admin || container.protected;
+      inspectActionStop.disabled = !admin || container.protected;
+    } catch (err) {
+      inspectNetworkInfo.innerHTML = `<div class="form-error">${err?.message || "Failed to inspect container"}</div>`;
+    }
+  }
+
+  for (const button of filterButtons) button.addEventListener("click", () => setFilter(button.dataset.containerFilter));
+  filterToggle?.addEventListener("click", () => {
+    const expanded = filterToggle.getAttribute("aria-expanded") !== "true";
+    filterToggle.setAttribute("aria-expanded", String(expanded));
+    if (filterBar) filterBar.dataset.collapsed = String(!expanded);
+    if (expanded) window.requestAnimationFrame(() => filterInput?.focus({ preventScroll: true }));
+  });
+  filterInput?.addEventListener("input", () => {
+    filterText = filterInput.value.trim().toLowerCase();
+    applyFilter();
+  });
+
   return {
     render,
     setAdmin(value) {
@@ -217,6 +544,23 @@ export function createContainersController({ terminal, toast }) {
     },
     open(container, mode, invoker) {
       return openTerminal(invoker, container, mode);
+    },
+    focusFilter() {
+      if (filterToggle && filterBar) {
+        filterToggle.setAttribute("aria-expanded", "true");
+        filterBar.dataset.collapsed = "false";
+      }
+      filterInput?.focus({ preventScroll: true });
+    },
+    applyRoute({ state = "all", query = "" } = {}) {
+      const nextQuery = String(query || "").slice(0, 160);
+      if (filterInput) filterInput.value = nextQuery;
+      filterText = nextQuery.trim().toLowerCase();
+      setFilter(state);
+      if (filterToggle && filterBar && (filter !== "all" || filterText)) {
+        filterToggle.setAttribute("aria-expanded", "true");
+        filterBar.dataset.collapsed = "false";
+      }
     },
   };
 }

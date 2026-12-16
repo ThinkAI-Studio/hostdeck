@@ -12,12 +12,14 @@ const (
 )
 
 type ServiceInput struct {
-	Name       string `json:"name"`
-	Icon       string `json:"icon,omitempty"`
-	DisplayURL string `json:"displayUrl"`
-	URL        string `json:"url,omitempty"`
-	Port       string `json:"port,omitempty"`
-	ProbeURL   string `json:"probeUrl,omitempty"`
+	Name       string   `json:"name"`
+	Icon       string   `json:"icon,omitempty"`
+	DisplayURL string   `json:"displayUrl"`
+	URL        string   `json:"url,omitempty"`
+	Port       string   `json:"port,omitempty"`
+	ProbeURL   string   `json:"probeUrl,omitempty"`
+	Category   string   `json:"category,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
 }
 
 type Service struct {
@@ -32,6 +34,36 @@ type Service struct {
 	LatencyMS           *int64        `json:"latencyMs,omitempty"`
 	CreatedAt           time.Time     `json:"createdAt"`
 	UpdatedAt           time.Time     `json:"updatedAt"`
+	Category            string        `json:"category,omitempty"`
+	Tags                []string      `json:"tags,omitempty"`
+	TLSCert             *TLSCertInfo  `json:"tlsCert,omitempty"`
+}
+
+type TLSCertInfo struct {
+	Issuer    string     `json:"issuer,omitempty"`
+	NotAfter  *time.Time `json:"notAfter,omitempty"`
+	DaysLeft  *int       `json:"daysLeft,omitempty"`
+	Status    string     `json:"status,omitempty"` // "ok", "warning", "critical", "error"
+	Error     string     `json:"error,omitempty"`
+	CheckedAt *time.Time `json:"checkedAt,omitempty"`
+}
+
+type LaunchpadBookmark struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	URL       string    `json:"url"`
+	Icon      string    `json:"icon,omitempty"`
+	Tag       string    `json:"tag,omitempty"`
+	SortOrder int       `json:"sortOrder"`
+	CreatedAt time.Time `json:"createdAt,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+}
+
+type OperatorNote struct {
+	Text      string    `json:"text"`
+	Revision  int64     `json:"revision"`
+	UpdatedAt time.Time `json:"updatedAt,omitempty"`
+	UpdatedBy string    `json:"updatedBy,omitempty"`
 }
 
 type CPUStats struct {
@@ -62,13 +94,20 @@ type SystemStats struct {
 }
 
 type DiskStats struct {
-	MountPoint          string  `json:"mountPoint"`
-	Device              string  `json:"device"`
-	TotalBytes          uint64  `json:"totalBytes"`
-	UsedBytes           uint64  `json:"usedBytes"`
-	UsagePercent        float64 `json:"usagePercent"`
-	ReadBytesPerSecond  float64 `json:"readBytesPerSecond"`
-	WriteBytesPerSecond float64 `json:"writeBytesPerSecond"`
+	MountPoint          string     `json:"mountPoint"`
+	Device              string     `json:"device"`
+	TotalBytes          uint64     `json:"totalBytes"`
+	UsedBytes           uint64     `json:"usedBytes"`
+	UsagePercent        float64    `json:"usagePercent"`
+	ReadBytesPerSecond  float64    `json:"readBytesPerSecond"`
+	WriteBytesPerSecond float64    `json:"writeBytesPerSecond"`
+	SMART               *SMARTInfo `json:"smart,omitempty"`
+}
+
+type SMARTInfo struct {
+	Status             string   `json:"status"`
+	TemperatureCelsius *float64 `json:"temperatureCelsius,omitempty"`
+	Message            string   `json:"message,omitempty"`
 }
 
 type NetworkStats struct {
@@ -78,8 +117,10 @@ type NetworkStats struct {
 }
 
 type ContainerActions struct {
-	Logs bool `json:"logs"`
-	Exec bool `json:"exec"`
+	Logs    bool `json:"logs"`
+	Exec    bool `json:"exec"`
+	Restart bool `json:"restart"`
+	Stop    bool `json:"stop"`
 }
 
 type Container struct {
@@ -119,6 +160,62 @@ type BackupStatus struct {
 	Message               string    `json:"message,omitempty"`
 }
 
+// ProxmoxGuestAgent represents guest agent information from QEMU guest agent
+type ProxmoxGuestAgent struct {
+	Hostname    string   `json:"hostname,omitempty"`
+	FQDN        string   `json:"fqdn,omitempty"`
+	IPAddresses []string `json:"ipAddresses,omitempty"`
+	OSName      string   `json:"osName,omitempty"`
+	OSVersion   string   `json:"osVersion,omitempty"`
+	Kernel      string   `json:"kernel,omitempty"`
+}
+
+// ProxmoxStorage represents a Proxmox storage entry
+type ProxmoxStorage struct {
+	Name           string  `json:"name"`
+	Type           string  `json:"type"`
+	Content        string  `json:"content"`
+	Enabled        int     `json:"enabled"`
+	Active         int     `json:"active"`
+	Shared         int     `json:"shared"`
+	TotalBytes     uint64  `json:"totalBytes"`
+	UsedBytes      uint64  `json:"usedBytes"`
+	AvailBytes     uint64  `json:"availBytes"`
+	UsedFraction   float64 `json:"usedFraction"`
+	Format         string  `json:"format,omitempty"`
+}
+
+// ProxmoxGuest represents a VM or LXC container from Proxmox
+type ProxmoxGuest struct {
+	VMID           int                 `json:"vmid"`
+	Type           string              `json:"type"` // "qemu" or "lxc"
+	Name           string              `json:"name"`
+	Status         string              `json:"status"` // "running", "stopped", etc.
+	CPU            float64             `json:"cpu"`
+	MaxCPU         int                 `json:"maxCpu"`
+	MemoryBytes    uint64              `json:"memoryBytes"`
+	MaxMemoryBytes uint64              `json:"maxMemoryBytes"`
+	DiskBytes      uint64              `json:"diskBytes"`
+	MaxDiskBytes   uint64              `json:"maxDiskBytes"`
+	NetInBytes     uint64              `json:"netInBytes"`
+	NetOutBytes    uint64              `json:"netOutBytes"`
+	UptimeSeconds  uint64              `json:"uptimeSeconds"`
+	Tags           string              `json:"tags,omitempty"`
+	Agent          *ProxmoxGuestAgent  `json:"agent,omitempty"`
+	Node           string              `json:"node"`
+}
+
+// ProxmoxNode represents a Proxmox VE node (treated as a "node" in UI)
+type ProxmoxNode struct {
+	Name     string            `json:"name"`
+	Version  string            `json:"version"`
+	Status   string            `json:"status"` // "online", "offline"
+	CPU      float64           `json:"cpu"`
+	Memory   MemoryStats       `json:"memory"`
+	Storage  []ProxmoxStorage  `json:"storage"`
+	Guests   []ProxmoxGuest    `json:"guests"`
+}
+
 type SnapshotData struct {
 	System     SystemStats    `json:"system"`
 	Disks      []DiskStats    `json:"disks"`
@@ -126,6 +223,7 @@ type SnapshotData struct {
 	Services   []Service      `json:"services"`
 	Containers []Container    `json:"containers"`
 	Backups    []BackupStatus `json:"backups,omitempty"`
+	ProxmoxNodes []ProxmoxNode `json:"proxmoxNodes,omitempty"`
 	Alerts     []Alert        `json:"alerts"`
 }
 

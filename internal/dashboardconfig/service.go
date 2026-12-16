@@ -168,14 +168,42 @@ func validateServiceCapacity(current Snapshot, incoming Document, mode ImportMod
 // preserveLegacyV1Sections keeps a v1 import scoped to the configuration that
 // schema knew about. In particular, a v1 replace must not silently erase
 // SLO policies or manual topology authored after the dashboard was upgraded.
+// Workspace and overview widget layout fields are also preserved when absent
+// from an older v1 or v2 document so importing an existing backup cannot reset
+// a newer sidebar or overview arrangement.
 func preserveLegacyV1Sections(document Document, current Snapshot) Document {
-	if !document.legacyV1 {
-		return document
-	}
 	currentDocument := documentFromSnapshot(current)
-	document.SLOPolicies = currentDocument.SLOPolicies
-	document.Dependencies = currentDocument.Dependencies
+	if document.legacyV1 {
+		document.SLOPolicies = currentDocument.SLOPolicies
+		document.Dependencies = currentDocument.Dependencies
+	}
+	if document.UIPreferences.HiddenWorkspaces == nil {
+		document.UIPreferences.HiddenWorkspaces = append([]string(nil), currentDocument.UIPreferences.HiddenWorkspaces...)
+	}
+	if document.UIPreferences.WorkspaceOrder == nil {
+		document.UIPreferences.WorkspaceOrder = append([]string(nil), currentDocument.UIPreferences.WorkspaceOrder...)
+	}
+	if document.UIPreferences.HiddenOverviewWidgets == nil {
+		document.UIPreferences.HiddenOverviewWidgets = append([]string(nil), currentDocument.UIPreferences.HiddenOverviewWidgets...)
+	}
+	if document.UIPreferences.OverviewWidgetSizes == nil {
+		document.UIPreferences.OverviewWidgetSizes = cloneOverviewWidgetSizes(currentDocument.UIPreferences.OverviewWidgetSizes)
+	}
+	if document.legacyContent {
+		document.LaunchpadBookmarks = append([]model.LaunchpadBookmark(nil), current.LaunchpadBookmarks...)
+	}
 	return document
+}
+
+func cloneOverviewWidgetSizes(sizes map[string]string) map[string]string {
+	if sizes == nil {
+		return nil
+	}
+	clone := make(map[string]string, len(sizes))
+	for widget, size := range sizes {
+		clone[widget] = size
+	}
+	return clone
 }
 
 // skipUnenrolledTopologyDependencies prevents an import from creating an edge
@@ -303,7 +331,7 @@ func normalizeDefaultNode(document Document, current Snapshot) (Document, []stri
 
 // Decode enforces the 1 MiB limit, rejects unknown fields and trailing JSON,
 // and validates every portable value. v1 documents are upgraded in memory to
-// v2 with explicit empty new sections; callers always receive the current DTO.
+// v3 with explicit empty new sections; callers always receive the current DTO.
 func Decode(raw []byte) (Document, error) {
 	if len(raw) > MaxDocumentBytes {
 		return Document{}, ErrDocumentTooLarge
@@ -339,8 +367,12 @@ func Decode(raw []byte) (Document, error) {
 		document.SLOPolicies = []SLOPolicyConfig{}
 		document.Dependencies = []DependencyConfig{}
 		document.legacyV1 = true
+		document.legacyContent = true
+	case previousDocumentVersion:
+		document.Version = DocumentVersion
+		document.legacyContent = true
 	case DocumentVersion:
-		// v2 validation below requires every portable section to be explicit.
+		// v3 validation below requires every portable section to be explicit.
 	default:
 		return Document{}, fmt.Errorf("%w: got %q", ErrUnsupportedVersion, document.Version)
 	}
@@ -436,15 +468,17 @@ func documentFromSnapshot(snapshot Snapshot) Document {
 		AlertRules:    make([]AlertRuleConfig, 0, len(snapshot.AlertRules)),
 		SLOPolicies:   make([]SLOPolicyConfig, 0, len(snapshot.SLOPolicies)),
 		Dependencies:  make([]DependencyConfig, 0, len(snapshot.Dependencies)),
-		UIPreferences: snapshot.UIPreferences,
+		UIPreferences: NormalizeUIPreferences(snapshot.UIPreferences),
 		Nodes:         make([]NodeMetadata, 0, len(snapshot.Nodes)),
 	}
 	for _, service := range snapshot.Services {
 		document.Services = append(document.Services, ServiceConfig{
 			ID: service.ID, Name: service.Name, Icon: service.Icon,
 			DisplayURL: service.DisplayURL, ProbeURL: service.ProbeURL,
+			Category: service.Category, Tags: append([]string(nil), service.Tags...),
 		})
 	}
+	document.LaunchpadBookmarks = append([]model.LaunchpadBookmark(nil), snapshot.LaunchpadBookmarks...)
 	for _, rule := range snapshot.AlertRules {
 		document.AlertRules = append(document.AlertRules, alertRuleFromDomain(rule))
 	}
@@ -487,16 +521,18 @@ func snapshotFromDocument(document Document) Snapshot {
 		AlertRules:    make([]alerts.AlertRule, 0, len(document.AlertRules)),
 		SLOPolicies:   make([]slo.Policy, 0, len(document.SLOPolicies)),
 		Dependencies:  make([]topology.Dependency, 0, len(document.Dependencies)),
-		UIPreferences: document.UIPreferences,
+		UIPreferences: NormalizeUIPreferences(document.UIPreferences),
 		Nodes:         make([]nodes.Node, 0, len(document.Nodes)),
 	}
 	for _, service := range document.Services {
 		snapshot.Services = append(snapshot.Services, model.Service{
 			ID: service.ID, Name: service.Name, Icon: service.Icon,
 			DisplayURL: service.DisplayURL, ProbeURL: service.ProbeURL,
+			Category: service.Category, Tags: append([]string(nil), service.Tags...),
 			Status: model.ServiceStatusUnknown,
 		})
 	}
+	snapshot.LaunchpadBookmarks = append([]model.LaunchpadBookmark(nil), document.LaunchpadBookmarks...)
 	for _, rule := range document.AlertRules {
 		snapshot.AlertRules = append(snapshot.AlertRules, rule.domain())
 	}
@@ -536,7 +572,7 @@ func buildPreview(current, incoming Document, mode ImportMode, revision string) 
 	preview.Changes = append(preview.Changes, diffValues("sloPolicies", current.SLOPolicies, incoming.SLOPolicies, mode)...)
 	preview.Changes = append(preview.Changes, diffValues("topologyDependencies", current.Dependencies, incoming.Dependencies, mode)...)
 	uiAction := ChangeUnchanged
-	if current.UIPreferences != incoming.UIPreferences {
+	if !EqualUIPreferences(current.UIPreferences, incoming.UIPreferences) {
 		uiAction = ChangeUpdate
 	}
 	preview.Changes = append(preview.Changes, Change{Section: "uiPreferences", ID: "preferences", Action: uiAction})

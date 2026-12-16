@@ -74,7 +74,6 @@ export function createTerminalController({ api, demo = false, toast }) {
   const toggle = document.getElementById("terminal-toggle");
   const toggleLabel = toggle.querySelector("span");
   const clear = document.getElementById("terminal-clear");
-  const bell = document.getElementById("terminal-bell");
   const hostShellButton = document.getElementById("terminal-host-shell");
   const disconnectButton = document.getElementById("terminal-disconnect");
   const sessionLabel = document.getElementById("terminal-session-label");
@@ -525,6 +524,51 @@ export function createTerminalController({ api, demo = false, toast }) {
   });
   mobileWorkbench.addEventListener("change", syncWorkbenchClass);
 
+  const mobileKeys = document.getElementById("terminal-mobile-keys");
+  mobileKeys?.querySelectorAll(".terminal-key-btn")?.forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      const keyType = btn.dataset.key;
+      switch (keyType) {
+        case "ESC":
+          sendKey("\x1b");
+          break;
+        case "TAB":
+          sendKey("\t");
+          break;
+        case "CTRL_C":
+          sendKey("\x03");
+          break;
+        case "UP":
+          sendKey("\x1b[A");
+          break;
+        case "DOWN":
+          sendKey("\x1b[B");
+          break;
+        case "CLEAR":
+          terminal.clear();
+          break;
+      }
+    });
+  });
+
+  function sendKey(str) {
+    if (demoExec) {
+      if (str === "\x03") {
+        demoLine = "";
+        terminal.write("^C\r\n");
+        const prompt = active?.mode === "host" ? "\x1b[32madmin@homelab-01\x1b[0m:\x1b[34m~\x1b[0m$ " : "\x1b[32mdemo@homelab\x1b[0m:\x1b[34m/app\x1b[0m$ ";
+        terminal.write(prompt);
+      } else if (str === "\t") {
+        terminal.write("  ");
+      }
+      return;
+    }
+    if (!active || active.readOnly || socket?.readyState !== WebSocket.OPEN) return;
+    const encoded = new TextEncoder().encode(str);
+    socket.send(encoded);
+  }
+
   terminal.onData((data) => {
     if (demoExec) {
       if (data === "\r") {
@@ -545,7 +589,7 @@ export function createTerminalController({ api, demo = false, toast }) {
         if (demoLine.trim()) terminal.writeln(`demo: command execution is simulated (${cleanControlText(demoLine.trim())})`);
         demoLine = "";
         const prompt = active?.mode === "host"
-          ? "\x1b[32mbinhminh@debian-server\x1b[0m:\x1b[34m~\x1b[0m$ "
+          ? "\x1b[32madmin@homelab-01\x1b[0m:\x1b[34m~\x1b[0m$ "
           : "\x1b[32mdemo@homelab\x1b[0m:\x1b[34m/app\x1b[0m$ ";
         terminal.write(prompt);
       } else if (data === "\x7f") {
@@ -716,14 +760,14 @@ export function createTerminalController({ api, demo = false, toast }) {
         connecting: false,
         connectedOnce: true,
         ready: true,
-        hostname: "debian-server",
-        hostUser: "binhminh",
+        hostname: "homelab-01",
+        hostUser: "admin",
       };
       demoExec = true;
       demoLine = "";
       updateActiveState();
       terminal.writeln("\x1b[36mDemo host Bash session\x1b[0m");
-      terminal.write("\x1b[32mbinhminh@debian-server\x1b[0m:\x1b[34m~\x1b[0m$ ");
+      terminal.write("\x1b[32madmin@homelab-01\x1b[0m:\x1b[34m~\x1b[0m$ ");
       window.requestAnimationFrame(() => terminal.focus());
       if (demoHostAgentState === "disconnect") {
         window.setTimeout(() => {
@@ -1000,7 +1044,6 @@ export function createTerminalController({ api, demo = false, toast }) {
       updateActiveState();
     } else terminal.clear();
   });
-  bell.addEventListener("click", () => terminal.write("\x07"));
   logSearch.addEventListener("input", () => {
     logQuery = logSearch.value.toLocaleLowerCase();
     applyLogSearch();
@@ -1083,7 +1126,7 @@ export function createTerminalController({ api, demo = false, toast }) {
   requestAnimationFrame(() => {
     syncWorkbenchClass();
     fit();
-    terminal.writeln("\x1b[36mHomelab terminal\x1b[0m");
+    terminal.writeln("\x1b[36mHostDeck terminal\x1b[0m");
     terminal.writeln("Select container \x1b[1mLogs\x1b[0m / \x1b[1mContainer Shell\x1b[0m, or open an authorized \x1b[1mHost Shell\x1b[0m.");
   });
 
@@ -1100,5 +1143,11 @@ export function createTerminalController({ api, demo = false, toast }) {
     selectedNodeLabel = cleanControlText(label || nextNodeId) || nextNodeId;
   }
 
-  return { open, disconnect, fit, setHostShellCapability, setNode };
+  function updateTheme() {
+    terminal.options.theme = graphiteTerminalTheme();
+    terminal.refresh(0, Math.max(0, terminal.rows - 1));
+    fit();
+  }
+
+  return { open, disconnect, fit, setHostShellCapability, setNode, updateTheme };
 }

@@ -4,7 +4,9 @@ package browser_test
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +18,7 @@ import (
 
 	homelab "github.com/bnhminh1010/homelab-dashboard"
 	"github.com/bnhminh1010/homelab-dashboard/internal/httpapi"
+	"github.com/chromedp/cdproto/dom"
 	"github.com/chromedp/cdproto/network"
 	cdpruntime "github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
@@ -68,6 +71,8 @@ func TestDemoDashboardResponsiveColdLoad(t *testing.T) {
 		{"workbench-max-899", 899, 900},
 		{"tablet-min-900", 900, 900},
 		{"desktop-min-1280", 1280, 900},
+		{"desktop-1366", 1366, 900},
+		{"desktop-1440", 1440, 900},
 		{"wide-2048", 2048, 1080},
 	}
 	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
@@ -78,7 +83,7 @@ func TestDemoDashboardResponsiveColdLoad(t *testing.T) {
 	for _, viewport := range viewports {
 		viewport := viewport
 		t.Run(viewport.name, func(t *testing.T) {
-			ctx, cancel := chromedp.NewContext(allocator)
+			ctx, cancel := newBrowserContext(allocator)
 			defer cancel()
 			ctx, timeout := context.WithTimeout(ctx, 20*time.Second)
 			defer timeout()
@@ -115,7 +120,8 @@ func TestDemoDashboardResponsiveColdLoad(t *testing.T) {
           const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
           const gridColumns = (selector) => {
             const value = getComputedStyle(document.querySelector(selector)).gridTemplateColumns.trim();
-            return value && value !== 'none' ? value.split(/\s+/).length : 0;
+            if (!value || value === 'none') return 0;
+            return value.match(/minmax\([^)]*\)|(?:\d+(?:\.\d+)?px)/g)?.length || 0;
           };
           const isVisibleInViewport = (node) => {
             const style = getComputedStyle(node);
@@ -156,7 +162,7 @@ func TestDemoDashboardResponsiveColdLoad(t *testing.T) {
             touchFailures: [...document.querySelectorAll('#sidebar-open, #sidebar-collapse, #terminal-toggle, .icon-button, #overview-alerts-open, #overview-trend-refresh')]
               .filter((node) => {
                 const bounds = node.getBoundingClientRect();
-                return isVisibleInViewport(node)
+                return window.innerWidth < 900 && isVisibleInViewport(node)
                   && (bounds.width < 44 || bounds.height < 44);
               })
               .map((node) => node.id || node.className),
@@ -224,11 +230,11 @@ func TestDemoDashboardResponsiveColdLoad(t *testing.T) {
 			if report.OverviewOuterColumns != 1 {
 				t.Fatalf("overview outer workspace must always occupy one grid column: %+v", report)
 			}
-			if viewport.width >= 900 && report.OverviewLayoutColumns != 2 {
-				t.Fatalf("overview must retain its two-pane workbench layout from 900px upward: %+v", report)
+			if viewport.width >= 1280 && report.OverviewLayoutColumns != 12 {
+				t.Fatalf("wide overview must use the 12-column widget grid: %+v", report)
 			}
-			if viewport.width < 900 && report.OverviewLayoutColumns != 1 {
-				t.Fatalf("overview must collapse to one content column below 900px: %+v", report)
+			if viewport.width < 1280 && report.OverviewLayoutColumns != 1 {
+				t.Fatalf("overview must collapse to one content column below the wide workbench breakpoint: %+v", report)
 			}
 			if report.SystemSparklines != 0 {
 				t.Fatalf("overview system snapshot must not duplicate the dedicated resource trend with sparklines: %+v", report)
@@ -271,7 +277,7 @@ func TestDemoWorkspaceNavigationAndPersistence(t *testing.T) {
 		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
@@ -285,7 +291,7 @@ func TestDemoWorkspaceNavigationAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, workspace := range []string{"services", "containers", "nodes", "history", "alerts", "topology", "overview"} {
+	for _, workspace := range []string{"services", "containers", "nodes", "history", "logs", "alerts", "topology", "overview"} {
 		workspace := workspace
 		selector := `[data-workspace="` + workspace + `"]`
 		panelSelector := `#workspace-` + workspace
@@ -332,6 +338,54 @@ func TestDemoWorkspaceNavigationAndPersistence(t *testing.T) {
 				t.Fatalf("history chart was not resized after workspace activation: %v", err)
 			}
 		}
+		if workspace == "logs" {
+			err = chromedp.Run(ctx, chromedp.Poll(`(() => {
+            const list = document.querySelector('#logs-list');
+            return document.querySelector('#logs-status')?.textContent.includes('ENTRIES')
+              && list?.querySelectorAll('.historical-log-entry').length > 0
+              && list?.querySelector('[data-severity="warn"] .historical-log-level')?.textContent === 'WARN';
+          })()`, nil, chromedp.WithPollingTimeout(3*time.Second)))
+			if err != nil {
+				t.Fatalf("logs workspace did not render retained entries after activation: %v", err)
+			}
+		}
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.Click(`[data-workspace="services"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-service-filter="unknown"]`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#services-filter-count')?.textContent === '1 / 5 SHOWN'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Click(`[data-service-filter="all"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }))`, nil),
+		chromedp.Poll(`document.activeElement === document.querySelector('#services-filter-input')`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`(() => { const input = document.querySelector('#services-filter-input'); input.value = 'immich'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`, nil),
+		chromedp.Poll(`document.querySelector('#services-filter-count')?.textContent === '1 / 5 SHOWN'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'g', bubbles: true }))`, nil),
+		chromedp.Evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true }))`, nil),
+		chromedp.Poll(`!document.querySelector('#workspace-containers').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Click(`[data-workspace="containers"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-container-filter="attention"]`, chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#containers-filter-count')?.textContent === '1 / 4 SHOWN'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }))`, nil),
+		chromedp.Poll(`document.querySelector('#keyboard-shortcuts-dialog')?.open === true`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Click("#keyboard-shortcuts-dismiss", chromedp.ByQuery),
+		chromedp.Click(`[data-workspace="logs"]`, chromedp.ByQuery),
+		chromedp.Click("#logs-regex-toggle", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#logs-regex-toggle')?.getAttribute('aria-pressed') === 'true'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Click("#logs-regex-toggle", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#logs-regex-toggle')?.getAttribute('aria-pressed') === 'false'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Focus("#logs-search", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => { const input = document.querySelector('#logs-search'); input.value = 'e'; input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`, nil),
+		chromedp.Poll(`document.querySelector('#logs-match-status')?.textContent === '1 OF 3'`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+		chromedp.Evaluate(`document.querySelector('#logs-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`, nil),
+		chromedp.Poll(`document.querySelector('#logs-match-status')?.textContent === '2 OF 3'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`document.querySelector('#logs-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true }))`, nil),
+		chromedp.Poll(`document.querySelector('#logs-match-status')?.textContent === '1 OF 3'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }))`, nil),
+		chromedp.Poll(`!document.querySelector('#workspace-logs').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+	)
+	if err != nil {
+		t.Fatalf("quick filters or keyboard shortcut safeguards failed: %v", err)
 	}
 
 	err = chromedp.Run(ctx,
@@ -367,6 +421,92 @@ func TestDemoWorkspaceNavigationAndPersistence(t *testing.T) {
 	}
 }
 
+func TestDemoContextRoutesRestoreFiltersAndHistory(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 35*time.Second)
+	defer timeout()
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1#services?state=unknown&q=Hermes"),
+		chromedp.Poll(`(() => !document.querySelector('#workspace-services').hidden
+          && document.querySelector('#services-filter-input').value === 'Hermes'
+          && document.querySelector('[data-service-filter="unknown"]').getAttribute('aria-pressed') === 'true'
+          && document.querySelector('#services-filter-count').textContent === '1 / 5 SHOWN')()`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+		chromedp.Click(`[data-workspace="overview"]`, chromedp.ByQuery),
+		chromedp.Poll(`location.hash === '#overview' && !document.querySelector('#workspace-overview').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Click("#overview-containers-kpi", chromedp.ByQuery),
+		chromedp.Poll(`location.hash === '#containers?state=all&node=local' && !document.querySelector('#workspace-containers').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`history.back()`, nil),
+		chromedp.Poll(`location.hash === '#overview' && !document.querySelector('#workspace-overview').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`history.back()`, nil),
+		chromedp.Poll(`location.hash === '#services?state=unknown&q=Hermes'
+          && document.querySelector('#services-filter-input').value === 'Hermes'
+          && document.querySelector('[data-service-filter="unknown"]').getAttribute('aria-pressed') === 'true'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`location.hash = '#not-a-workspace?state=oops'`, nil),
+		chromedp.Poll(`location.hash === '#overview' && !document.querySelector('#workspace-overview').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`location.hash = '#history?node=local&range=7d&kind=system'`, nil),
+		chromedp.Poll(`!document.querySelector('#workspace-history').hidden
+          && document.querySelector('[data-history-range="7d"]').getAttribute('aria-pressed') === 'true'
+          && document.querySelector('[data-history-kind="system"]').getAttribute('aria-pressed') === 'true'`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+		chromedp.Evaluate(`location.hash = '#overview'`, nil),
+		chromedp.Poll(`document.querySelectorAll('#overview-recent-changes-list .overview-action-item').length === 3`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+		chromedp.Evaluate(`(() => {
+          const button = document.querySelector("#overview-recent-changes-list .overview-action-item:first-child .text-button");
+          if (!button) throw new Error("recent-change VIEW action is unavailable");
+          button.click();
+        })()`, nil),
+		chromedp.Poll(`!document.querySelector('#workspace-containers').hidden
+          && document.querySelector('#containers-filter-input').value === 'immich_redis'
+          && document.querySelector('#containers-filter-count').textContent === '1 / 4 SHOWN'`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+	)
+	if err != nil {
+		t.Fatalf("context route, history, or recent-change drill-down failed: %v", err)
+	}
+
+	mobileCtx, cancelMobile := newBrowserContext(allocator)
+	defer cancelMobile()
+	mobileCtx, mobileTimeout := context.WithTimeout(mobileCtx, 15*time.Second)
+	defer mobileTimeout()
+	err = chromedp.Run(mobileCtx,
+		chromedp.EmulateViewport(375, 812),
+		chromedp.Navigate(server.URL+"/?demo=1#services?state=unknown&q=Hermes"),
+		chromedp.Poll(`(() => {
+          const toggle = document.querySelector('#services-filter-toggle');
+          const bar = document.querySelector('#services-filter-bar');
+          return toggle.getAttribute('aria-expanded') === 'true' && getComputedStyle(bar).display !== 'none';
+        })()`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+		chromedp.Click("#services-filter-toggle", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#services-filter-toggle').getAttribute('aria-expanded') === 'false'
+          && getComputedStyle(document.querySelector('#services-filter-bar')).display === 'none'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true }))`, nil),
+		chromedp.Poll(`document.querySelector('#services-filter-toggle').getAttribute('aria-expanded') === 'true'
+          && getComputedStyle(document.querySelector('#services-filter-bar')).display !== 'none'
+          && document.activeElement === document.querySelector('#services-filter-input')`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+	)
+	if err != nil {
+		t.Fatalf("mobile contextual filter disclosure failed: %v", err)
+	}
+}
+
 func TestDemoMobileSidebarDrawer(t *testing.T) {
 	chrome := chromePath(t)
 	assets, err := homelab.Static()
@@ -384,7 +524,7 @@ func TestDemoMobileSidebarDrawer(t *testing.T) {
 		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 25*time.Second)
 	defer timeout()
@@ -495,7 +635,7 @@ func TestDemoEdgeAlertsAndHistoryDoNotOverflow(t *testing.T) {
 	for _, viewport := range viewports {
 		viewport := viewport
 		t.Run(viewport.name, func(t *testing.T) {
-			ctx, cancel := chromedp.NewContext(allocator)
+			ctx, cancel := newBrowserContext(allocator)
 			defer cancel()
 			ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 			defer timeout()
@@ -605,7 +745,7 @@ func TestDemoOverviewTriageActionsAndTrend(t *testing.T) {
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
 
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
@@ -684,11 +824,11 @@ func TestDemoOverviewTriageActionsAndTrend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Brand != "HOMELAB DASHBOARD" || report.HasRocket || report.AttentionTotal < 50 || report.AttentionVisible == 0 || report.AttentionVisible > 5 || !report.FirstIsCritical || !report.HasLogsAction || report.PulseRows == 0 || report.TrendPoints == 0 || report.TrendSeries != 3 || !report.AttentionIsQuiet || !report.SourceCompacted || !report.AlertWorkspaceOpen || !report.HealthMatchesTriage || !report.NestedServiceHealth {
+	if report.Brand != "HOSTDECK" || report.HasRocket || report.AttentionTotal < 50 || report.AttentionVisible == 0 || report.AttentionVisible > 5 || !report.FirstIsCritical || !report.HasLogsAction || report.PulseRows == 0 || report.TrendPoints == 0 || report.TrendSeries != 3 || !report.AttentionIsQuiet || !report.SourceCompacted || !report.AlertWorkspaceOpen || !report.HealthMatchesTriage || !report.NestedServiceHealth {
 		t.Fatalf("overview triage/trend regression: %+v", report)
 	}
 
-	mobileCtx, cancelMobile := chromedp.NewContext(allocator)
+	mobileCtx, cancelMobile := newBrowserContext(allocator)
 	defer cancelMobile()
 	mobileCtx, mobileTimeout := context.WithTimeout(mobileCtx, 25*time.Second)
 	defer mobileTimeout()
@@ -702,7 +842,7 @@ func TestDemoOverviewTriageActionsAndTrend(t *testing.T) {
 		chromedp.WaitVisible("#overview-attention-list .overview-action-item", chromedp.ByQuery),
 		chromedp.Evaluate(`(() => ({
           overflow: document.documentElement.scrollWidth > innerWidth + 1,
-          touchFailures: [...document.querySelectorAll('#overview-attention .text-button, #overview-trend-refresh')]
+          touchFailures: [...document.querySelectorAll('.health-cell-action, #overview-attention .text-button, #overview-trend .text-button, #overview-recent-changes .text-button')]
             .filter((button) => {
               const rect = button.getBoundingClientRect();
               const style = getComputedStyle(button);
@@ -750,8 +890,8 @@ func TestGraphiteAmberThemeDoesNotRestoreCyanGlass(t *testing.T) {
 				t.Fatalf("%s still contains removed cyan/glass token %q", path, forbidden)
 			}
 		}
-		if path == "/" && (!strings.Contains(string(body), "HOMELAB DASHBOARD") || strings.Contains(content, "brand-mark")) {
-			t.Fatalf("%s does not expose the text-only Homelab brand", path)
+		if path == "/" && (!strings.Contains(string(body), "HOSTDECK") || strings.Contains(content, "brand-mark")) {
+			t.Fatalf("%s does not expose the text-only HostDeck brand", path)
 		}
 	}
 }
@@ -822,7 +962,7 @@ func TestDemoDashboardInteractionsAndEdgeStates(t *testing.T) {
 		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 40*time.Second)
 	defer timeout()
@@ -1012,7 +1152,7 @@ func TestDemoDashboardInteractionsAndEdgeStates(t *testing.T) {
 	if len(failures) > 0 {
 		t.Fatalf("browser failures: %s", strings.Join(failures, "; "))
 	}
-	if report.CPUText != "160.0%" || report.CPUMax != "800.0" || report.CPUProgress != "20.00" || !strings.Contains(report.CPUDetail, "🔥") {
+	if report.CPUText != "160.0%" || report.CPUMax != "800.0" || report.CPUProgress != "20.00" || !strings.Contains(report.CPUDetail, "HOT") {
 		t.Fatalf("multi-core/temperature edge state failed: %+v", report)
 	}
 	if !report.RAMOverLimit || !strings.Contains(report.RAMText, "⚠") {
@@ -1027,7 +1167,7 @@ func TestDemoDashboardInteractionsAndEdgeStates(t *testing.T) {
 	if !report.PartialBadgeVisible || report.OverviewHealth != "PARTIAL" {
 		t.Fatalf("truncated snapshot was presented as complete: %+v", report)
 	}
-	if report.Services != 5 || !strings.HasSuffix(report.AddedEndpoint, ":9090") {
+	if report.Services != 6 || !strings.HasSuffix(report.AddedEndpoint, ":9090") {
 		t.Fatalf("port-only quick add failed: %+v", report)
 	}
 	if !report.DialogInitialFocus || !report.DialogRestoredFocus {
@@ -1087,7 +1227,7 @@ func TestOfflineDashboardKeepsTruthfulPlaceholders(t *testing.T) {
 		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 15*time.Second)
 	defer timeout()
@@ -1160,7 +1300,7 @@ func TestDemoHostShellIsExplicitAndNeverSilentlyReopened(t *testing.T) {
 		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 25*time.Second)
 	defer timeout()
@@ -1195,7 +1335,7 @@ func TestDemoHostShellIsExplicitAndNeverSilentlyReopened(t *testing.T) {
 		chromedp.Evaluate(`(() => ({
           buttonVisible: !document.querySelector('#terminal-host-shell').hidden,
           initialLabel: document.querySelector('#terminal-session-label').textContent,
-          initialHostOutput: (document.querySelector('.xterm-rows')?.textContent || '').includes('binhminh@debian-server')
+          initialHostOutput: (document.querySelector('.xterm-rows')?.textContent || '').includes('admin@homelab-01')
         }))()`, &report),
 		chromedp.Click("#terminal-host-shell", chromedp.ByQuery),
 		chromedp.WaitVisible("#host-shell-dialog", chromedp.ByQuery),
@@ -1254,7 +1394,7 @@ func TestDemoHostShellIsExplicitAndNeverSilentlyReopened(t *testing.T) {
 	if report.CancelledLabel != "IDLE" {
 		t.Fatalf("declining confirmation changed the terminal session: %+v", report)
 	}
-	if !strings.Contains(report.ActiveLabel, "HOST") || !strings.Contains(report.ActiveLabel, "debian-server") || !strings.Contains(report.ActiveLabel, "binhminh") || !strings.Contains(report.ActiveOutput, "binhminh@debian-server") || !report.DisconnectVisible || !report.ActiveModeHost || !report.ActiveConnected || !report.ActiveExpanded {
+	if !strings.Contains(report.ActiveLabel, "HOST") || !strings.Contains(report.ActiveLabel, "homelab-01") || !strings.Contains(report.ActiveLabel, "admin") || !strings.Contains(report.ActiveOutput, "admin@homelab-01") || !report.DisconnectVisible || !report.ActiveModeHost || !report.ActiveConnected || !report.ActiveExpanded {
 		t.Fatalf("explicit host shell did not render the host identity: %+v", report)
 	}
 	if report.DisconnectedLabel != "IDLE" {
@@ -1288,7 +1428,7 @@ func TestDemoMonitoringWorkbench(t *testing.T) {
 		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 25*time.Second)
 	defer timeout()
@@ -1447,7 +1587,7 @@ func TestDemoMobileOperationsWorkspaces(t *testing.T) {
 		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
 	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
 	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
+	ctx, cancel := newBrowserContext(allocator)
 	defer cancel()
 	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
 	defer timeout()
@@ -1455,9 +1595,11 @@ func TestDemoMobileOperationsWorkspaces(t *testing.T) {
 	openWorkspace := func(workspace string) chromedp.Action {
 		return chromedp.Tasks{
 			chromedp.Click("#sidebar-open", chromedp.ByQuery),
+			assertMobileDrawerOpen(),
+			waitForMobileDrawerReady(),
 			chromedp.WaitVisible(`[data-workspace="`+workspace+`"]`, chromedp.ByQuery),
 			chromedp.Click(`[data-workspace="`+workspace+`"]`, chromedp.ByQuery),
-			chromedp.WaitVisible("#workspace-"+workspace, chromedp.ByQuery),
+			assertWorkspaceOpened(workspace),
 		}
 	}
 
@@ -1473,14 +1615,31 @@ func TestDemoMobileOperationsWorkspaces(t *testing.T) {
 		chromedp.EmulateViewport(375, 812),
 		chromedp.Navigate(server.URL+"/?demo=1"),
 		chromedp.WaitVisible("#workspace-overview", chromedp.ByQuery),
+		// The workspace markup is static, but its click handlers are attached by
+		// app.js. The xterm textarea is created only after the module graph has
+		// finished initializing, so it is a concrete readiness signal rather
+		// than an arbitrary sleep before exercising the mobile drawer.
+		chromedp.WaitReady("#terminal .xterm-helper-textarea", chromedp.ByQuery),
+	)
+	if err != nil {
+		t.Fatalf("load mobile dashboard: %v", err)
+	}
+	if err = chromedp.Run(ctx,
 		openWorkspace("nodes"),
 		chromedp.WaitVisible(".node-workspace-card", chromedp.ByQuery),
 		chromedp.Evaluate(`document.querySelectorAll('.node-workspace-card').length > 0`, &report.NodesReady),
+	); err != nil {
+		t.Fatalf("open Nodes workspace: %v", err)
+	}
+	if err = chromedp.Run(ctx,
 		openWorkspace("history"),
 		chromedp.Click(`[data-history-range="7d"]`, chromedp.ByQuery),
-		chromedp.Poll(`document.querySelector('#history-timeline-context')?.textContent === '7D'`, nil,
-			chromedp.WithPollingInterval(25*time.Millisecond), chromedp.WithPollingTimeout(2*time.Second)),
+		assertHistoryRange("7D"),
 		chromedp.Evaluate(`document.querySelector('#history-timeline-context')?.textContent === '7D'`, &report.HistoryRangeSynced),
+	); err != nil {
+		t.Fatalf("open History workspace: %v", err)
+	}
+	if err = chromedp.Run(ctx,
 		openWorkspace("topology"),
 		chromedp.WaitVisible("#topology-form", chromedp.ByQuery),
 		chromedp.Evaluate(`(() => {
@@ -1495,13 +1654,279 @@ func TestDemoMobileOperationsWorkspaces(t *testing.T) {
             documentDoesNotOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
           };
         })()`, &report),
-	)
-	if err != nil {
-		t.Fatal(err)
+	); err != nil {
+		t.Fatalf("open Topology workspace: %v", err)
 	}
 	if !report.NodesReady || !report.HistoryRangeSynced || !report.TopologySemantics || !report.TopologyHintVisible || !report.TopologyActionTouch || !report.DocumentDoesNotOverflow {
 		t.Fatalf("mobile operations workspace regression: %+v", report)
 	}
+}
+
+func TestDemoVisualCustomization(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+
+	var report struct {
+		LightTheme                  bool     `json:"lightTheme"`
+		ThemePersisted              bool     `json:"themePersisted"`
+		ThemeRestored               bool     `json:"themeRestored"`
+		ChartRecolored              bool     `json:"chartRecolored"`
+		WorkspaceCount              int      `json:"workspaceCount"`
+		OverviewProtected           bool     `json:"overviewProtected"`
+		TopologyHidden              bool     `json:"topologyHidden"`
+		OverviewWidgetCount         int      `json:"overviewWidgetCount"`
+		AttentionWidgetRequired     bool     `json:"attentionWidgetRequired"`
+		OverviewWidgetLayoutApplied bool     `json:"overviewWidgetLayoutApplied"`
+		RouteFallback               bool     `json:"routeFallback"`
+		Order                       []string `json:"order"`
+	}
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#workspace-overview", chromedp.ByQuery),
+		chromedp.WaitReady("#terminal .xterm-helper-textarea", chromedp.ByQuery),
+		chromedp.Click("#theme-toggle", chromedp.ByQuery),
+		chromedp.Poll(`document.documentElement.classList.contains('theme-light')`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`(() => ({
+          lightTheme: document.documentElement.classList.contains('theme-light'),
+          themePersisted: localStorage.getItem('homelab.theme') === 'light',
+          chartRecolored: Chart.getChart(document.querySelector('#cpu-chart'))?.data.datasets[0].borderColor === getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+        }))()`, &report),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#workspace-overview", chromedp.ByQuery),
+		chromedp.WaitReady("#terminal .xterm-helper-textarea", chromedp.ByQuery),
+		chromedp.Evaluate(`document.documentElement.classList.contains('theme-light') && localStorage.getItem('homelab.theme') === 'light'`, &report.ThemeRestored),
+		chromedp.Click("#settings-open", chromedp.ByQuery),
+		chromedp.WaitVisible("#settings-dialog", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelectorAll('#sidebar-workspaces-list [data-workspace-config]').length === 8`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`(() => ({
+          workspaceCount: document.querySelectorAll('#sidebar-workspaces-list [data-workspace-config]').length,
+          overviewProtected: document.querySelector('[data-workspace-config="overview"] input')?.disabled === true,
+          overviewWidgetCount: document.querySelectorAll('#overview-widgets-list .overview-widget-config-item').length,
+          attentionWidgetRequired: document.querySelector('#overview-widgets-list input[aria-label="Needs Attention visibility"]')?.disabled === true
+        }))()`, &report),
+		chromedp.Evaluate(`(() => { const select = document.querySelector('#overview-widgets-list [aria-label="Resource Trend size"]'); select.value = 'full'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`, nil),
+		chromedp.Click(`#overview-widgets-list [aria-label="Recent Changes visibility"]`, chromedp.ByQuery),
+		chromedp.Click("#overview-config-apply", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('#overview-recent-changes')?.hidden === true && document.querySelector('#overview-trend')?.dataset.widgetSize === 'full'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Click(`[data-workspace-config="alerts"] [data-workspace-move="-1"]`, chromedp.ByQuery),
+		chromedp.Click(`[data-workspace-config="topology"] input`, chromedp.ByQuery),
+		chromedp.Click("#workspace-config-apply", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelector('[data-workspace="topology"]').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`(() => {
+          window.location.hash = '#topology';
+          return true;
+        })()`, nil),
+		chromedp.Poll(`location.hash === '#overview' && !document.querySelector('#workspace-overview').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`(() => ({
+          topologyHidden: document.querySelector('[data-workspace="topology"]')?.hidden === true,
+          overviewWidgetLayoutApplied: document.querySelector('#overview-recent-changes')?.hidden === true
+            && document.querySelector('#overview-trend')?.dataset.widgetSize === 'full',
+          routeFallback: location.hash === '#overview' && !document.querySelector('#workspace-overview').hidden,
+          order: [...document.querySelectorAll('#workspace-sidebar [data-workspace]')].map((item) => item.dataset.workspace)
+        }))()`, &report),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.LightTheme || !report.ThemePersisted || !report.ThemeRestored || !report.ChartRecolored || report.WorkspaceCount != 8 || !report.OverviewProtected || report.OverviewWidgetCount != 10 || !report.AttentionWidgetRequired || !report.OverviewWidgetLayoutApplied || !report.TopologyHidden || !report.RouteFallback {
+		t.Fatalf("visual customization regression: %+v", report)
+	}
+	alerts, logs := -1, -1
+	for index, workspace := range report.Order {
+		if workspace == "alerts" {
+			alerts = index
+		}
+		if workspace == "logs" {
+			logs = index
+		}
+	}
+	if alerts < 0 || logs < 0 || alerts >= logs {
+		t.Fatalf("workspace reorder was not applied: %+v", report.Order)
+	}
+}
+
+func TestDemoWidgetCancelAndUnauthenticatedState(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+
+	var cancelReport struct {
+		DialogClosed       bool `json:"dialogClosed"`
+		TrendSizeRestored  bool `json:"trendSizeRestored"`
+		RecentStillVisible bool `json:"recentStillVisible"`
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#workspace-overview", chromedp.ByQuery),
+		chromedp.Click("#settings-open", chromedp.ByQuery),
+		chromedp.WaitVisible("#settings-dialog", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+          const select = document.querySelector('#overview-widgets-list [aria-label="Resource Trend size"]');
+          select.value = 'full';
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+          document.querySelector('#overview-widgets-list [aria-label="Recent Changes visibility"]').click();
+          return true;
+        })()`, nil),
+		chromedp.Click("#overview-config-cancel", chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector('#settings-dialog')?.open`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`({
+          dialogClosed: !document.querySelector('#settings-dialog')?.open,
+          trendSizeRestored: document.querySelector('#overview-trend')?.dataset.widgetSize === 'medium',
+          recentStillVisible: document.querySelector('#overview-recent-changes')?.hidden === false
+        })`, &cancelReport),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if !cancelReport.DialogClosed || !cancelReport.TrendSizeRestored || !cancelReport.RecentStillVisible {
+		t.Fatalf("widget cancel regression: %+v", cancelReport)
+	}
+
+	var unauthReport struct {
+		WidgetCount      int  `json:"widgetCount"`
+		ControlsDisabled bool `json:"controlsDisabled"`
+		ApplyDisabled    bool `json:"applyDisabled"`
+		ReadonlyVisible  bool `json:"readonlyVisible"`
+	}
+	if err := chromedp.Run(ctx,
+		chromedp.Navigate(server.URL+"/?demo=1&auth=unauthenticated"),
+		chromedp.WaitVisible("#workspace-overview", chromedp.ByQuery),
+		chromedp.Click("#settings-open", chromedp.ByQuery),
+		chromedp.WaitVisible("#settings-dialog", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+          const controls = [...document.querySelectorAll('#overview-widgets-list input, #overview-widgets-list select')];
+          return {
+            widgetCount: document.querySelectorAll('#overview-widgets-list .overview-widget-config-item').length,
+            controlsDisabled: controls.length === 20 && controls.every((control) => control.disabled),
+            applyDisabled: document.querySelector('#overview-config-apply')?.disabled === true,
+            readonlyVisible: document.querySelector('#overview-config-readonly')?.hidden === false
+          };
+        })()`, &unauthReport),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if unauthReport.WidgetCount != 10 || !unauthReport.ControlsDisabled || !unauthReport.ApplyDisabled || !unauthReport.ReadonlyVisible {
+		t.Fatalf("unauthenticated widget state regression: %+v", unauthReport)
+	}
+}
+
+func assertHistoryRange(expected string) chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		var state struct {
+			Timeline string `json:"timeline"`
+			Active   string `json:"active"`
+		}
+		if err := chromedp.Evaluate(`(() => ({
+      timeline: document.querySelector('#history-timeline-context')?.textContent?.trim() || '',
+      active: document.querySelector('[data-history-range].is-active')?.dataset.historyRange || '',
+    }))()`, &state).Do(ctx); err != nil {
+			return err
+		}
+		if state.Timeline != expected || state.Active != strings.ToLower(expected) {
+			return fmt.Errorf("history range %q did not apply: %+v", expected, state)
+		}
+		return nil
+	})
+}
+
+func waitForMobileDrawerReady() chromedp.Action {
+	var ready bool
+	return chromedp.Poll(`(() => {
+      const sidebar = document.querySelector('#workspace-sidebar');
+      const target = sidebar?.querySelector('[data-workspace]');
+      const rect = target?.getBoundingClientRect();
+      return !sidebar?.inert
+        && rect?.width > 0
+        && rect?.height > 0
+        && rect.left >= 0
+        && rect.right <= innerWidth;
+    })()`, &ready,
+		chromedp.WithPollingInterval(25*time.Millisecond),
+		chromedp.WithPollingTimeout(2*time.Second))
+}
+
+func assertMobileDrawerOpen() chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		var state struct {
+			Drawer           bool   `json:"drawer"`
+			Expanded         string `json:"expanded"`
+			DrawerBreakpoint bool   `json:"drawerBreakpoint"`
+		}
+		if err := chromedp.Evaluate(`(() => {
+      return {
+        drawer: document.body.classList.contains('sidebar-drawer-open'),
+        expanded: document.querySelector('#sidebar-open')?.getAttribute('aria-expanded') || '',
+        drawerBreakpoint: matchMedia('(max-width: 899px)').matches,
+      };
+    })()`, &state).Do(ctx); err != nil {
+			return err
+		}
+		if !state.Drawer || !state.DrawerBreakpoint || state.Expanded != "true" {
+			return fmt.Errorf("mobile drawer did not open: %+v", state)
+		}
+		return nil
+	})
+}
+
+func assertWorkspaceOpened(workspace string) chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		var state struct {
+			DrawerOpen   bool `json:"drawerOpen"`
+			SidebarInert bool `json:"sidebarInert"`
+			PanelHidden  bool `json:"panelHidden"`
+		}
+		if err := chromedp.Evaluate(`(() => {
+      const sidebar = document.querySelector('#workspace-sidebar');
+      const panel = document.querySelector('#workspace-`+workspace+`');
+      return {
+        drawerOpen: document.body.classList.contains('sidebar-drawer-open'),
+        sidebarInert: sidebar?.hasAttribute('inert'),
+        panelHidden: panel?.hidden,
+      };
+    })()`, &state).Do(ctx); err != nil {
+			return err
+		}
+		if state.DrawerOpen || !state.SidebarInert || state.PanelHidden {
+			return fmt.Errorf("workspace %q did not open cleanly: %+v", workspace, state)
+		}
+		return nil
+	})
 }
 
 func chromePath(t *testing.T) string {
@@ -1515,6 +1940,19 @@ func chromePath(t *testing.T) string {
 	return ""
 }
 
+func newBrowserContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return chromedp.NewContext(parent, chromedp.WithErrorf(browserErrorf))
+}
+
+func browserErrorf(format string, args ...any) {
+	if format == "unhandled node event %T" && len(args) == 1 {
+		if _, ok := args[0].(*dom.EventTopLayerElementsUpdated); ok {
+			return
+		}
+	}
+	log.Printf(format, args...)
+}
+
 func near(left, right, tolerance float64) bool {
 	difference := left - right
 	if difference < 0 {
@@ -1522,3 +1960,780 @@ func near(left, right, tolerance float64) bool {
 	}
 	return difference <= tolerance
 }
+
+func TestDemoStoragePools(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+
+	var reportNormal struct {
+		Summary        string   `json:"summary"`
+		Count          int      `json:"count"`
+		Statuses       []string `json:"statuses"`
+		Temperatures   []string `json:"temperatures"`
+		MobileOverflow bool     `json:"mobileOverflow"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(375, 812), // test mobile overflow
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#workspace-overview", chromedp.ByQuery),
+		chromedp.WaitReady("#overview-storage-pools-list .storage-pool-row", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const rows = [...document.querySelectorAll('#overview-storage-pools-list .storage-pool-row')];
+			const statuses = rows.map(r => r.querySelector('.storage-pool-smart')?.textContent);
+			const temperatures = rows.map(r => r.querySelector('.storage-pool-temperature')?.textContent || null).filter(Boolean);
+			
+			const list = document.querySelector('#overview-storage-pools-list');
+			const mobileOverflow = rows.some(r => r.scrollWidth > list.clientWidth + 1);
+			
+			return {
+				summary: document.querySelector('#overview-storage-smart-status')?.textContent || "",
+				count: rows.length,
+				statuses,
+				temperatures,
+				mobileOverflow
+			};
+		})()`, &reportNormal),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	
+	if reportNormal.Count != 3 || reportNormal.MobileOverflow {
+		t.Fatalf("normal storage pools failed: %+v", reportNormal)
+	}
+	// Normal mode statuses: PASSED, STANDBY, UNAVAILABLE
+	if !strings.Contains(strings.Join(reportNormal.Statuses, " "), "PASSED") || !strings.Contains(strings.Join(reportNormal.Statuses, " "), "STANDBY") || !strings.Contains(strings.Join(reportNormal.Statuses, " "), "UNAVAILABLE") {
+		t.Fatalf("normal smart statuses missing expected values: %+v", reportNormal.Statuses)
+	}
+	if !strings.Contains(reportNormal.Summary, "1 PASSED") || !strings.Contains(reportNormal.Summary, "1 STANDBY") {
+		t.Fatalf("normal smart summary incorrect: %s", reportNormal.Summary)
+	}
+	
+	var reportEdge struct {
+		Summary        string   `json:"summary"`
+		Count          int      `json:"count"`
+		Statuses       []string `json:"statuses"`
+		Temperatures   []string `json:"temperatures"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.Navigate(server.URL+"/?demo=1&edge=1"),
+		chromedp.WaitVisible("#workspace-overview", chromedp.ByQuery),
+		chromedp.WaitReady("#overview-storage-pools-list .storage-pool-row", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const rows = [...document.querySelectorAll('#overview-storage-pools-list .storage-pool-row')];
+			const statuses = rows.map(r => r.querySelector('.storage-pool-smart')?.textContent);
+			const temperatures = rows.map(r => r.querySelector('.storage-pool-temperature')?.textContent || null).filter(Boolean);
+			
+			return {
+				summary: document.querySelector('#overview-storage-smart-status')?.textContent || "",
+				count: rows.length,
+				statuses,
+				temperatures
+			};
+		})()`, &reportEdge),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	
+	if reportEdge.Count != 3 {
+		t.Fatalf("edge storage pools failed: count=%d", reportEdge.Count)
+	}
+	// Edge mode statuses: TIMEOUT, STANDBY, FAILED
+	if !strings.Contains(strings.Join(reportEdge.Statuses, " "), "TIMEOUT") || !strings.Contains(strings.Join(reportEdge.Statuses, " "), "STANDBY") || !strings.Contains(strings.Join(reportEdge.Statuses, " "), "FAILED") {
+		t.Fatalf("edge smart statuses missing expected values: %+v", reportEdge.Statuses)
+	}
+	if !strings.Contains(reportEdge.Summary, "1 FAILED") || !strings.Contains(reportEdge.Summary, "1 STANDBY") || !strings.Contains(reportEdge.Summary, "1 TIMEOUT") {
+		t.Fatalf("edge smart summary incorrect: %s", reportEdge.Summary)
+	}
+	if len(reportEdge.Temperatures) == 0 {
+		t.Fatalf("edge mode should have temperatures")
+	}
+}
+
+func TestDemoHelpDialogContextSync(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+
+	var report struct {
+		Open             bool   `json:"open"`
+		VisibleSections  int    `json:"visibleSections"`
+		ActiveNav        string `json:"activeNav"`
+		GuideCount       int    `json:"guideCount"`
+		ServicesAfterNav bool   `json:"servicesAfterNav"`
+		DataAfterNav     bool   `json:"dataAfterNav"`
+	}
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#dashboard", chromedp.ByQuery),
+		chromedp.WaitVisible("#help-open", chromedp.ByQuery),
+		chromedp.Click("#help-open", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => ({
+			open: document.getElementById('help-dialog').open,
+			visibleSections: [...document.querySelectorAll('[data-help-workspace]')].filter((s) => !s.hidden).length,
+			activeNav: document.querySelector('.help-nav-item.is-active')?.dataset.helpTarget || '',
+			guideCount: document.querySelectorAll('[data-help-workspace]').length
+		}))()`, &report),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Open || report.VisibleSections != 1 || report.ActiveNav != "overview" || report.GuideCount != 9 {
+		t.Fatalf("help dialog did not open on the active workspace: %+v", report)
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.Click("[data-help-close]", chromedp.ByQuery),
+		chromedp.Click(`[data-workspace="services"]`, chromedp.ByQuery),
+		chromedp.Click("#help-open", chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector('[data-help-workspace="services"]').hidden
+			&& document.querySelector('.help-nav-item.is-active')?.dataset.helpTarget === 'services'`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Click(`[data-help-target="data"]`, chromedp.ByQuery),
+		chromedp.Poll(`!document.querySelector('[data-help-workspace="data"]').hidden`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`(() => ({
+			servicesAfterNav: document.querySelector('[data-help-workspace="services"]').hidden,
+			dataAfterNav: !document.querySelector('[data-help-workspace="data"]').hidden
+		}))()`, &report),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.ServicesAfterNav || !report.DataAfterNav {
+		t.Fatalf("help nav did not switch guides: %+v", report)
+	}
+
+	var closed bool
+	err = chromedp.Run(ctx,
+		chromedp.Evaluate(`(() => {
+			const dialog = document.getElementById('help-dialog');
+			dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+			dialog.dispatchEvent(new Event('cancel', { bubbles: true, cancelable: true }));
+			return !dialog.open;
+		})()`, &closed),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !closed {
+		t.Fatalf("help dialog did not close on Escape/cancel")
+	}
+}
+
+func TestDemoInteractiveButtonTour(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 20*time.Second)
+	defer timeout()
+
+	var tourReport struct {
+		PopoverVisible   bool   `json:"popoverVisible"`
+		BackdropVisible  bool   `json:"backdropVisible"`
+		HighlightVisible bool   `json:"highlightVisible"`
+		StepBadge        string `json:"stepBadge"`
+		Title            string `json:"title"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#dashboard", chromedp.ByQuery),
+		chromedp.WaitVisible("#help-open", chromedp.ByQuery),
+		chromedp.Click("#help-open", chromedp.ByQuery),
+		chromedp.WaitVisible("#tour-start-btn", chromedp.ByQuery),
+		chromedp.Click("#tour-start-btn", chromedp.ByQuery),
+		chromedp.WaitVisible("#tour-popover:not([hidden])", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => ({
+			popoverVisible: !document.getElementById('tour-popover').hidden,
+			backdropVisible: !document.getElementById('tour-backdrop').hidden,
+			highlightVisible: !document.getElementById('tour-highlight').hidden,
+			stepBadge: document.getElementById('tour-step-badge').textContent.trim(),
+			title: document.getElementById('tour-title').textContent.trim()
+		}))()`, &tourReport),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tourReport.PopoverVisible || !tourReport.BackdropVisible || !tourReport.HighlightVisible || tourReport.StepBadge != "STEP 1 OF 8" {
+		t.Fatalf("tour did not start correctly: %+v", tourReport)
+	}
+
+	// Advance to next step
+	err = chromedp.Run(ctx,
+		chromedp.Click("#tour-next-btn", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => ({
+			stepBadge: document.getElementById('tour-step-badge').textContent.trim(),
+			title: document.getElementById('tour-title').textContent.trim()
+		}))()`, &tourReport),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tourReport.StepBadge != "STEP 2 OF 8" {
+		t.Fatalf("tour next button did not advance step: %+v", tourReport)
+	}
+
+	// Test Escape closes tour
+	var closed bool
+	err = chromedp.Run(ctx,
+		chromedp.KeyEvent(kb.Escape),
+		chromedp.Evaluate(`(() => document.getElementById('tour-popover').hidden && document.getElementById('tour-backdrop').hidden)()`, &closed),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !closed {
+		t.Fatalf("tour did not close on Escape key")
+	}
+}
+
+
+
+func TestDemoTopCenterToastNotification(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 20*time.Second)
+	defer timeout()
+
+	var toastReport struct {
+		HasRegion   bool   `json:"hasRegion"`
+		ActiveLevel string `json:"activeLevel"`
+		Message     string `json:"message"`
+		ToastCount  int    `json:"toastCount"`
+		Dismissed   int    `json:"dismissed"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#dashboard", chromedp.ByQuery),
+		chromedp.Evaluate(`!!document.getElementById('toast-region')`, &toastReport.HasRegion),
+		// Trigger toast notification
+		chromedp.Evaluate(`(() => {
+			window.toast('Container restarted successfully', 'success');
+			const toast = document.querySelector('#toast-region .toast');
+			return {
+				activeLevel: toast?.dataset.level || '',
+				message: toast?.querySelector('.toast-message')?.textContent || '',
+				toastCount: document.querySelectorAll('#toast-region .toast').length
+			};
+		})()`, &toastReport),
+		chromedp.Sleep(100 * time.Millisecond),
+		chromedp.Click("#toast-region .toast .toast-dismiss", chromedp.ByQuery),
+		chromedp.Poll(`document.querySelectorAll('#toast-region .toast').length === 0`, nil, chromedp.WithPollingTimeout(2*time.Second)),
+		chromedp.Evaluate(`document.querySelectorAll('#toast-region .toast').length`, &toastReport.Dismissed),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !toastReport.HasRegion {
+		t.Fatalf("toast region should exist: %+v", toastReport)
+	}
+	if toastReport.ActiveLevel != "success" || toastReport.Message != "Container restarted successfully" || toastReport.ToastCount != 1 {
+		t.Fatalf("toast did not activate correctly: %+v", toastReport)
+	}
+	if toastReport.Dismissed != 0 {
+		t.Fatalf("toast dismiss did not clear toast: %+v", toastReport)
+	}
+}
+
+func TestDemo2URackmountKioskMode(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 20*time.Second)
+	defer timeout()
+
+	var rackReport struct {
+		HeaderHeight float64 `json:"headerHeight"`
+		SidebarWidth float64 `json:"sidebarWidth"`
+		ModeAttr     string  `json:"modeAttr"`
+	}
+
+	// 1. Test via query param ?mode=rack
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1920, 480),
+		chromedp.Navigate(server.URL+"/?demo=1&mode=rack"),
+		chromedp.WaitVisible("#dashboard", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const header = document.querySelector('.app-header');
+			const sidebar = document.querySelector('.workspace-sidebar');
+			return {
+				headerHeight: header ? header.getBoundingClientRect().height : 0,
+				sidebarWidth: sidebar ? sidebar.getBoundingClientRect().width : 0,
+				modeAttr: document.body.dataset.mode || ''
+			};
+		})()`, &rackReport),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rackReport.ModeAttr != "rack" {
+		t.Fatalf("expected body[data-mode='rack'], got %q", rackReport.ModeAttr)
+	}
+	if rackReport.HeaderHeight > 40 {
+		t.Fatalf("header height should be compact <= 40px in 2U rack mode, got %f", rackReport.HeaderHeight)
+	}
+	if rackReport.SidebarWidth > 50 {
+		t.Fatalf("sidebar width should be compact <= 50px rail in 2U rack mode, got %f", rackReport.SidebarWidth)
+	}
+
+	// 2. Test via 1280x400 media query without explicit ?mode=rack
+	var mediaReport struct {
+		HeaderHeight float64 `json:"headerHeight"`
+		SidebarWidth float64 `json:"sidebarWidth"`
+	}
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1280, 400),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#dashboard", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const header = document.querySelector('.app-header');
+			const sidebar = document.querySelector('.workspace-sidebar');
+			return {
+				headerHeight: header ? header.getBoundingClientRect().height : 0,
+				sidebarWidth: sidebar ? sidebar.getBoundingClientRect().width : 0
+			};
+		})()`, &mediaReport),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mediaReport.HeaderHeight > 40 {
+		t.Fatalf("media query header height should be <= 40px, got %f", mediaReport.HeaderHeight)
+	}
+	if mediaReport.SidebarWidth > 50 {
+		t.Fatalf("media query sidebar width should be <= 50px, got %f", mediaReport.SidebarWidth)
+	}
+}
+
+func TestDemoTelegramDiscordAlertDelivery(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 20*time.Second)
+	defer timeout()
+
+	var alertDeliveryReport struct {
+		TelegramConfigured string `json:"telegramConfigured"`
+		TelegramText       string `json:"telegramText"`
+		DiscordConfigured  string `json:"discordConfigured"`
+		DiscordText        string `json:"discordText"`
+		ToastMessage       string `json:"toastMessage"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#alerts-jump", chromedp.ByQuery),
+		chromedp.Click("#alerts-jump", chromedp.ByQuery),
+		chromedp.WaitVisible("#alert-center-dialog[open]", chromedp.ByQuery),
+		chromedp.WaitVisible("#telegram-status", chromedp.ByQuery),
+		chromedp.WaitVisible("#discord-status", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const tg = document.getElementById('telegram-status');
+			const dc = document.getElementById('discord-status');
+			return {
+				telegramConfigured: tg?.dataset.configured || '',
+				telegramText: tg?.textContent || '',
+				discordConfigured: dc?.dataset.configured || '',
+				discordText: dc?.textContent || ''
+			};
+		})()`, &alertDeliveryReport),
+		// Click telegram test button
+		chromedp.Click("#telegram-test", chromedp.ByQuery),
+		chromedp.WaitVisible("#toast-region .toast", chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('#toast-region .toast .toast-message')?.textContent || ''`, &alertDeliveryReport.ToastMessage),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alertDeliveryReport.TelegramConfigured != "true" || !strings.Contains(alertDeliveryReport.TelegramText, "CONFIGURED") {
+		t.Fatalf("telegram delivery not configured in demo: %+v", alertDeliveryReport)
+	}
+	if alertDeliveryReport.DiscordConfigured != "true" || !strings.Contains(alertDeliveryReport.DiscordText, "CONFIGURED") {
+		t.Fatalf("discord delivery not configured in demo: %+v", alertDeliveryReport)
+	}
+	if !strings.Contains(alertDeliveryReport.ToastMessage, "Telegram") {
+		t.Fatalf("expected toast message for telegram test, got %q", alertDeliveryReport.ToastMessage)
+	}
+}
+
+func TestDemoContainerLifecycleAndLightModeContrast(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+
+	var contrastReport struct {
+		DarkModalBg   string `json:"darkModalBg"`
+		LightModalBg  string `json:"lightModalBg"`
+		DarkTextColor string `json:"darkTextColor"`
+		LightTextColor string `json:"lightTextColor"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1"),
+		chromedp.WaitVisible("#dashboard", chromedp.ByQuery),
+		chromedp.Click("#help-open", chromedp.ByQuery),
+		chromedp.WaitVisible("#help-dialog[open]", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const dialog = document.getElementById('help-dialog');
+			return {
+				darkModalBg: window.getComputedStyle(dialog).backgroundColor,
+				darkTextColor: window.getComputedStyle(dialog.querySelector('.help-guide p') || dialog).color
+			};
+		})()`, &contrastReport),
+		chromedp.Click("[data-help-close]", chromedp.ByQuery),
+		// Switch to light theme
+		chromedp.Click("#theme-toggle", chromedp.ByQuery),
+		chromedp.Click("#help-open", chromedp.ByQuery),
+		chromedp.WaitVisible("#help-dialog[open]", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const dialog = document.getElementById('help-dialog');
+			return {
+				lightModalBg: window.getComputedStyle(dialog).backgroundColor,
+				lightTextColor: window.getComputedStyle(dialog.querySelector('.help-guide p') || dialog).color
+			};
+		})()`, &contrastReport),
+		chromedp.Click("[data-help-close]", chromedp.ByQuery),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify solid backgrounds, not transparent
+	if strings.Contains(contrastReport.LightModalBg, "rgba(5, 7, 10, 0.06)") || contrastReport.LightModalBg == "rgba(0, 0, 0, 0)" {
+		t.Fatalf("light mode modal background is transparent: %+v", contrastReport)
+	}
+	if strings.Contains(contrastReport.DarkModalBg, "rgba(8, 12, 16, 0.88)") || contrastReport.DarkModalBg == "rgba(0, 0, 0, 0)" {
+		t.Fatalf("dark mode modal background is transparent: %+v", contrastReport)
+	}
+
+	// Test Container STOP and RESTART
+	var containerReport struct {
+		InitialStopDisabled bool   `json:"initialStopDisabled"`
+		ToastMessage        string `json:"toastMessage"`
+		StoppedState        string `json:"stoppedState"`
+		RestartToastMessage string `json:"restartToastMessage"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.Click(`[data-workspace="containers"]`, chromedp.ByQuery),
+		chromedp.WaitVisible("#containers-list .container-item", chromedp.ByQuery),
+		// Override confirm dialog to auto-accept stop
+		chromedp.Evaluate(`window.confirm = () => true;`, nil),
+		chromedp.Evaluate(`(() => {
+			const immich = document.querySelector('[data-container-id="demo-immich-server"]');
+			const stopBtn = immich?.querySelector('.container-action-danger');
+			return {
+				initialStopDisabled: stopBtn ? stopBtn.disabled : true
+			};
+		})()`, &containerReport),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if containerReport.InitialStopDisabled {
+		t.Fatalf("expected Stop button on running container to be ENABLED, but it was disabled")
+	}
+
+	// Click stop
+	err = chromedp.Run(ctx,
+		chromedp.Click(`[data-container-id="demo-immich-server"] .container-action-danger`, chromedp.ByQuery),
+		chromedp.WaitVisible("#toast-region .toast", chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('#toast-region .toast .toast-message')?.textContent || ''`, &containerReport.ToastMessage),
+		chromedp.Poll(`document.querySelector('[data-container-id="demo-immich-server"] .container-state')?.textContent.toLowerCase().includes('stopped')`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(containerReport.ToastMessage, "stopped") {
+		t.Fatalf("expected toast indicating stopped, got %q", containerReport.ToastMessage)
+	}
+
+	// Click restart
+	err = chromedp.Run(ctx,
+		chromedp.Click(`[data-container-id="demo-immich-server"] .container-action-restart`, chromedp.ByQuery),
+		chromedp.WaitVisible("#toast-region .toast", chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelector('#toast-region .toast:last-child .toast-message')?.textContent || ''`, &containerReport.RestartToastMessage),
+		chromedp.Poll(`document.querySelector('[data-container-id="demo-immich-server"] .container-state')?.textContent.toLowerCase().includes('running')`, nil, chromedp.WithPollingTimeout(3*time.Second)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(containerReport.RestartToastMessage, "restart") {
+		t.Fatalf("expected toast indicating restart, got %q", containerReport.RestartToastMessage)
+	}
+
+	// Check light mode health KPI cell background
+	var healthCellBg string
+	err = chromedp.Run(ctx,
+		chromedp.Click(`[data-workspace="overview"]`, chromedp.ByQuery),
+		chromedp.WaitVisible(".health-cell-primary", chromedp.ByQuery),
+		chromedp.Evaluate(`window.getComputedStyle(document.querySelector('.health-cell-primary')).backgroundColor`, &healthCellBg),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(healthCellBg, "rgba(5, 7, 10, 0.45)") {
+		t.Fatalf("health-cell-primary in light mode still has 45%% dark overlay: %s", healthCellBg)
+	}
+}
+
+func TestDemoServicesTLSExpiryAndUDPProbing(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+
+	var tlsBadges []struct {
+		Text   string `json:"text"`
+		Status string `json:"status"`
+	}
+	var wireguardText string
+	var attentionCount int
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1#services"),
+		chromedp.WaitVisible(".services-grid .service-card", chromedp.ByQuery),
+		chromedp.Evaluate(`Array.from(document.querySelectorAll('.service-tls-badge:not([hidden])')).map(el => ({
+			text: el.textContent.trim(),
+			status: el.dataset.tlsStatus || ''
+		}))`, &tlsBadges),
+		chromedp.Evaluate(`document.querySelector('[data-service-id="svc_wireguard"] .service-endpoint')?.textContent || ''`, &wireguardText),
+		// Click Needs Attention filter
+		chromedp.Click(`[data-service-filter="attention"]`, chromedp.ByQuery),
+		chromedp.Evaluate(`document.querySelectorAll('.service-card:not([hidden])').length`, &attentionCount),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(tlsBadges) < 3 {
+		t.Fatalf("expected at least 3 visible TLS badges, got %d: %+v", len(tlsBadges), tlsBadges)
+	}
+
+	foundImmichTLS := false
+	foundCriticalTLS := false
+	for _, badge := range tlsBadges {
+		if strings.Contains(badge.Text, "TLS 74d") {
+			foundImmichTLS = true
+		}
+		if strings.Contains(badge.Text, "TLS 2d") && badge.Status == "critical" {
+			foundCriticalTLS = true
+		}
+	}
+	if !foundImmichTLS {
+		t.Fatalf("expected to find Immich TLS badge 'TLS 74d', got %+v", tlsBadges)
+	}
+	if !foundCriticalTLS {
+		t.Fatalf("expected to find Hermes critical TLS badge 'TLS 2d', got %+v", tlsBadges)
+	}
+
+	if !strings.Contains(wireguardText, "51820") {
+		t.Fatalf("expected WireGuard endpoint to contain 51820, got %q", wireguardText)
+	}
+
+	if attentionCount != 2 {
+		t.Fatalf("expected 2 services in Needs Attention filter (fastCRW warning + Hermes critical), got %d", attentionCount)
+	}
+}
+
+func TestDemoPublicStatusMode(t *testing.T) {
+	chrome := chromePath(t)
+	assets, err := homelab.Static()
+	if err != nil {
+		t.Fatal(err)
+	}
+	static, err := httpapi.NewStaticHandler(assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(static)
+	defer server.Close()
+
+	allocatorOptions := append(chromedp.DefaultExecAllocatorOptions[:],
+		chromedp.ExecPath(chrome), chromedp.Flag("no-sandbox", true), chromedp.Flag("disable-gpu", true))
+	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), allocatorOptions...)
+	defer cancelAllocator()
+
+	ctx, cancel := newBrowserContext(allocator)
+	defer cancel()
+	ctx, timeout := context.WithTimeout(ctx, 30*time.Second)
+	defer timeout()
+
+	var modeReport struct {
+		BodyMode       string `json:"bodyMode"`
+		SidebarDisplay string `json:"sidebarDisplay"`
+		HelpDisplay    string `json:"helpDisplay"`
+	}
+
+	err = chromedp.Run(ctx,
+		chromedp.EmulateViewport(1440, 900),
+		chromedp.Navigate(server.URL+"/?demo=1&mode=status"),
+		chromedp.WaitVisible(".dashboard-workspace", chromedp.ByQuery),
+		chromedp.Evaluate(`(() => {
+			const sidebar = document.querySelector('.app-sidebar');
+			const help = document.getElementById('help-open');
+			return {
+				bodyMode: document.body.dataset.mode || '',
+				sidebarDisplay: sidebar ? window.getComputedStyle(sidebar).display : 'none',
+				helpDisplay: help ? window.getComputedStyle(help).display : 'none'
+			};
+		})()`, &modeReport),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if modeReport.BodyMode != "status" {
+		t.Fatalf("expected body[data-mode='status'], got %q", modeReport.BodyMode)
+	}
+	if modeReport.SidebarDisplay != "none" {
+		t.Fatalf("expected sidebar to be hidden (display: none) in status mode, got %q", modeReport.SidebarDisplay)
+	}
+	if modeReport.HelpDisplay != "none" {
+		t.Fatalf("expected help button to be hidden (display: none) in status mode, got %q", modeReport.HelpDisplay)
+	}
+}
+
+

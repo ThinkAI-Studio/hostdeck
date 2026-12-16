@@ -16,10 +16,12 @@ import (
 	"github.com/bnhminh1010/homelab-dashboard/internal/dashboardconfig"
 	"github.com/bnhminh1010/homelab-dashboard/internal/healthchecks"
 	"github.com/bnhminh1010/homelab-dashboard/internal/history"
+	"github.com/bnhminh1010/homelab-dashboard/internal/logs"
 	"github.com/bnhminh1010/homelab-dashboard/internal/metrics"
 	"github.com/bnhminh1010/homelab-dashboard/internal/model"
 	"github.com/bnhminh1010/homelab-dashboard/internal/nodes"
 	"github.com/bnhminh1010/homelab-dashboard/internal/operations"
+	"github.com/bnhminh1010/homelab-dashboard/internal/podman"
 	"github.com/bnhminh1010/homelab-dashboard/internal/services"
 	"github.com/bnhminh1010/homelab-dashboard/internal/slo"
 	"github.com/bnhminh1010/homelab-dashboard/internal/store"
@@ -40,6 +42,10 @@ type AlertRepository interface {
 	ListAlertRules(context.Context) ([]alerts.AlertRule, error)
 	UpdateAlertRule(context.Context, string, alerts.AlertRule) (alerts.AlertRule, error)
 	DeleteAlertRule(context.Context, string) error
+	ListMaintenanceWindows(context.Context) ([]alerts.MaintenanceWindow, error)
+	CreateMaintenanceWindow(context.Context, alerts.MaintenanceWindow) (alerts.MaintenanceWindow, error)
+	UpdateMaintenanceWindow(context.Context, string, alerts.MaintenanceWindow) (alerts.MaintenanceWindow, error)
+	DeleteMaintenanceWindow(context.Context, string) error
 	ListAlertStates(context.Context, alerts.StateFilter) ([]alerts.AlertState, error)
 	ListAlertEvents(context.Context, alerts.EventFilter) ([]alerts.AlertEvent, error)
 	AcknowledgeAlert(context.Context, alerts.AlertKey, string, time.Time) (alerts.AlertState, error)
@@ -55,6 +61,13 @@ type PreferencesRepository interface {
 	UpdateDashboardUIPreferences(context.Context, dashboardconfig.UIPreferences, string) (dashboardconfig.UIPreferences, error)
 }
 
+type WidgetContentRepository interface {
+	ListLaunchpadBookmarks(context.Context) ([]model.LaunchpadBookmark, int64, error)
+	ReplaceLaunchpadBookmarks(context.Context, []model.LaunchpadBookmark, int64, string) (int64, error)
+	GetOperatorNote(context.Context) (model.OperatorNote, error)
+	UpdateOperatorNote(context.Context, string, int64, string) (model.OperatorNote, error)
+}
+
 type TopologyRepository interface {
 	ListTopologyDependencies(context.Context, string) ([]topology.Dependency, error)
 	CreateTopologyDependency(context.Context, topology.DependencyInput) (topology.Dependency, error)
@@ -64,6 +77,15 @@ type TopologyRepository interface {
 type CheckRepository interface {
 	ListCertificateObservations(context.Context) ([]healthchecks.CertificateObservation, error)
 	ListBackupObservations(context.Context, string) ([]healthchecks.BackupObservation, error)
+}
+
+// ContainerLifecycle is the narrow mutation boundary for the two explicitly
+// supported Podman lifecycle operations. Implementations must enforce runtime
+// labels again because snapshot state is not authoritative.
+type ContainerLifecycle interface {
+	Restart(context.Context, string, string) error
+	Stop(context.Context, string, string) error
+	Inspect(context.Context, string, string) (podman.ContainerInspect, error)
 }
 
 type Options struct {
@@ -83,16 +105,28 @@ type Options struct {
 	HistoryQuota           func() history.QuotaState
 	Alerts                 AlertRepository
 	Notifications          NotificationSender
+	NTFYNotifications      NotificationSender
+	WebhookNotifications   NotificationSender
+	TelegramNotifications  NotificationSender
+	DiscordNotifications   NotificationSender
 	NTFYURL                string
 	NTFYTopic              string
 	NTFYTokenSet           bool
+	WebhookURL             string
+	WebhookSecretSet       bool
+	TelegramChatID         string
+	TelegramBotTokenSet    bool
+	DiscordWebhookURL      string
 	DashboardConfig        *dashboardconfig.Service
 	DashboardConfigApplied func()
 	Preferences            PreferencesRepository
+	WidgetContent          WidgetContentRepository
 	SLO                    *slo.Service
 	Operations             operations.Repository
 	Topology               TopologyRepository
 	Checks                 CheckRepository
+	Logs                   logs.Reader
+	ContainerLifecycle     ContainerLifecycle
 }
 
 type Server struct {
@@ -199,6 +233,13 @@ func (s *Server) routes() {
 		authenticatedAPI.GET("/history/containers/:id", s.getContainerHistory)
 		authenticatedAPI.GET("/history/services/:id", s.getServiceHistory)
 	}
+	authenticatedAPI.GET("/logs/status", s.getLogsStatus)
+	authenticatedAPI.GET("/logs/query", s.queryLogs)
+	if s.options.ContainerLifecycle != nil {
+		authenticatedAPI.POST("/containers/:id/restart", s.restartContainer)
+		authenticatedAPI.POST("/containers/:id/stop", s.stopContainer)
+		authenticatedAPI.GET("/containers/:id/inspect", s.inspectContainer)
+	}
 	if s.options.Alerts != nil {
 		authenticatedAPI.GET("/alert-rules", s.listAlertRules)
 		authenticatedAPI.POST("/alert-rules", s.createAlertRule)
@@ -208,8 +249,18 @@ func (s *Server) routes() {
 		authenticatedAPI.GET("/alerts/events", s.listAlertEvents)
 		authenticatedAPI.POST("/alerts/acknowledge", s.acknowledgeAlert)
 		authenticatedAPI.POST("/alerts/silence", s.silenceAlert)
+		authenticatedAPI.GET("/maintenance-windows", s.listMaintenanceWindows)
+		authenticatedAPI.POST("/maintenance-windows", s.createMaintenanceWindow)
+		authenticatedAPI.PATCH("/maintenance-windows/:id", s.updateMaintenanceWindow)
+		authenticatedAPI.DELETE("/maintenance-windows/:id", s.deleteMaintenanceWindow)
 		authenticatedAPI.GET("/notifications/ntfy", s.getNTFYStatus)
 		authenticatedAPI.POST("/notifications/ntfy/test", s.testNTFY)
+		authenticatedAPI.GET("/notifications/webhook", s.getWebhookStatus)
+		authenticatedAPI.POST("/notifications/webhook/test", s.testWebhook)
+		authenticatedAPI.GET("/notifications/telegram", s.getTelegramStatus)
+		authenticatedAPI.POST("/notifications/telegram/test", s.testTelegram)
+		authenticatedAPI.GET("/notifications/discord", s.getDiscordStatus)
+		authenticatedAPI.POST("/notifications/discord/test", s.testDiscord)
 	}
 	if s.options.DashboardConfig != nil {
 		authenticatedAPI.GET("/config/export", s.exportDashboardConfig)
@@ -219,6 +270,12 @@ func (s *Server) routes() {
 	if s.options.Preferences != nil {
 		authenticatedAPI.GET("/preferences", s.getDashboardPreferences)
 		authenticatedAPI.PATCH("/preferences", s.updateDashboardPreferences)
+	}
+	if s.options.WidgetContent != nil {
+		authenticatedAPI.GET("/widgets/launchpad", s.getLaunchpad)
+		authenticatedAPI.PUT("/widgets/launchpad", s.putLaunchpad)
+		authenticatedAPI.GET("/widgets/operator-note", s.getOperatorNote)
+		authenticatedAPI.PUT("/widgets/operator-note", s.putOperatorNote)
 	}
 	compatibilityAPI := s.router.Group("/api")
 	compatibilityAPI.Use(s.requireSession())
@@ -300,18 +357,20 @@ func (s *Server) createSession(c *gin.Context) {
 		"role":      principal.Role,
 		"csrfToken": session.CSRF,
 		"capabilities": gin.H{
-			"manageServices": principal.Role == auth.RoleAdmin,
-			"containerExec":  principal.Role == auth.RoleAdmin,
-			"hostShell":      s.hostShellAllowed(principal),
-			"manageAlerts":   principal.Role == auth.RoleAdmin && s.options.Alerts != nil,
-			"manageNodes":    principal.Role == auth.RoleAdmin && s.options.Nodes != nil,
-			"manageConfig":   principal.Role == auth.RoleAdmin && s.options.DashboardConfig != nil,
-			"history":        s.options.History != nil,
-			"multiNode":      s.options.NodeRegistry != nil,
-			"slo":            s.options.SLO != nil,
-			"operations":     s.options.Operations != nil,
-			"topology":       s.options.Topology != nil,
-			"healthChecks":   s.options.Checks != nil,
+			"manageServices":      principal.Role == auth.RoleAdmin,
+			"manageWidgetContent": principal.Role == auth.RoleAdmin && s.options.WidgetContent != nil,
+			"containerExec":       principal.Role == auth.RoleAdmin,
+			"hostShell":           s.hostShellAllowed(principal),
+			"manageAlerts":        principal.Role == auth.RoleAdmin && s.options.Alerts != nil,
+			"manageNodes":         principal.Role == auth.RoleAdmin && s.options.Nodes != nil,
+			"manageConfig":        principal.Role == auth.RoleAdmin && s.options.DashboardConfig != nil,
+			"history":             s.options.History != nil,
+			"multiNode":           s.options.NodeRegistry != nil,
+			"slo":                 s.options.SLO != nil,
+			"operations":          s.options.Operations != nil,
+			"topology":            s.options.Topology != nil,
+			"healthChecks":        s.options.Checks != nil,
+			"manageContainers":    principal.Role == auth.RoleAdmin && s.options.ContainerLifecycle != nil,
 		},
 	})
 }
@@ -330,6 +389,51 @@ func (s *Server) listServices(c *gin.Context) {
 	if err != nil {
 		writeError(c, http.StatusInternalServerError, "services_unavailable", "Unable to list services.", nil)
 		return
+	}
+	if s.options.Checks != nil {
+		if certs, certErr := s.options.Checks.ListCertificateObservations(c.Request.Context()); certErr == nil {
+			certMap := make(map[string]healthchecks.CertificateObservation, len(certs))
+			for _, cert := range certs {
+				certMap[cert.ServiceID] = cert
+			}
+			now := time.Now().UTC()
+			for i := range items {
+				if cert, ok := certMap[items[i].ID]; ok {
+					var days *int
+					level := "ok"
+					if cert.Error != "" {
+						level = "critical"
+					} else if !cert.NotAfter.IsZero() {
+						d := int(cert.NotAfter.Sub(now).Hours() / 24)
+						days = &d
+						switch {
+						case d < 7:
+							level = "critical"
+						case d < 30:
+							level = "warning"
+						}
+					}
+					var notAfter *time.Time
+					if !cert.NotAfter.IsZero() {
+						na := cert.NotAfter
+						notAfter = &na
+					}
+					var checkedAt *time.Time
+					if !cert.CheckedAt.IsZero() {
+						ca := cert.CheckedAt
+						checkedAt = &ca
+					}
+					items[i].TLSCert = &model.TLSCertInfo{
+						Issuer:    cert.Issuer,
+						NotAfter:  notAfter,
+						DaysLeft:  days,
+						Status:    level,
+						Error:     cert.Error,
+						CheckedAt: checkedAt,
+					}
+				}
+			}
+		}
 	}
 	c.JSON(http.StatusOK, items)
 }
