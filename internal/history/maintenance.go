@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 )
 
@@ -49,20 +50,20 @@ func (m *Maintenance) RunOnce(ctx context.Context) error {
 	return nil
 }
 
+// Run rolls up and trims the history until ctx ends. An error is logged and
+// tried again at the next tick: a damaged history table must not take down
+// metrics, alerts and terminals.
 func (m *Maintenance) Run(ctx context.Context) error {
-	if err := m.RunOnce(ctx); err != nil {
-		return err
-	}
 	ticker := time.NewTicker(m.interval)
 	defer ticker.Stop()
 	for {
+		if err := m.RunOnce(ctx); err != nil && ctx.Err() == nil {
+			slog.Error("history maintenance failed, trying again later", "error", err, "retry_in", m.interval)
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			if err := m.RunOnce(ctx); err != nil {
-				return err
-			}
 		}
 	}
 }
